@@ -414,6 +414,8 @@
 "Dein Schlafplan empfiehlt, heute gegen" = "Votre programme de sommeil recommande ce soir vers";
 "ins Bett zu gehen." = "de vous coucher.";
 "Neu in Sense" = "Nouveautés de Sense";
+"Mehr Klarheit in Daten und Einstellungen" = "Des données et des réglages plus clairs";
+"Schlafwerte, Zeiträume und Einstellungen sind jetzt übersichtlicher." = "Les données de sommeil, les périodes et les réglages sont désormais plus faciles à consulter.";
 "Version" = "Version";
 "Aktuell" = "Actuelle";
 "Versionsverlauf" = "Historique des versions";
@@ -426,6 +428,11 @@
 "Der erste Sense-Release" = "La première version de Sense";
 "Gesundheit, Tagesplanung und Reflexion an einem Ort." = "La santé, l’organisation quotidienne et la réflexion réunies.";
 "Apple-Health-Daten zu Schlaf, Herz und Aktivität im Überblick." = "Consultez vos données Apple Health sur le sommeil, le cœur et l’activité.";
+"Schlafdauer wird als Stunden und Minuten angezeigt; Details zeigen die in Apple Health gespeicherten Schlafphasen." = "La durée du sommeil s’affiche en heures et minutes ; les détails présentent les phases enregistrées dans Apple Health.";
+"Datenübersicht und Detailansichten teilen dieselben Zeiträume: Tag, Woche, Monat und sechs Monate." = "La vue d’ensemble et les détails utilisent les mêmes périodes : jour, semaine, mois et six mois.";
+"Die Datenübersicht konzentriert sich auf Gesundheitswerte; Training, Gesundheitsalter und Diagnosen sind dort ausgeblendet." = "La vue d’ensemble se concentre sur les indicateurs de santé ; les entraînements, l’âge de santé et les diagnostics n’y figurent plus.";
+"Einstellungen öffnen sich als Sheet und gruppieren persönliche Daten, Gesundheit, Allgemein, Mitteilungen, Darstellung, Sense AI und Versionsverlauf." = "Les réglages s’ouvrent dans une feuille avec des sections pour les informations personnelles, la santé, les réglages généraux, les notifications, l’apparence, Sense AI et l’historique des versions.";
+"Akzentfarben lassen sich in der Darstellung auswählen und werden appweit verwendet." = "Choisissez une couleur d’accent dans Apparence pour l’utiliser dans toute l’app.";
 "Training und Essen erfassen und den Schlafplan mit Terminen abstimmen." = "Suivez vos entraînements et repas, et planifiez votre sommeil selon votre calendrier.";
 "Mit Sense AI über die eigenen Gesundheitsdaten sprechen." = "Échangez avec Sense AI au sujet de vos données de santé.";
 "Wecker in 10 Sekunden testen" = "Tester le réveil dans 10 secondes";

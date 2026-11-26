@@ -1,5 +1,7 @@
 /* German is the source language for the app. */
 "Neu in Sense" = "Neu in Sense";
+"Mehr Klarheit in Daten und Einstellungen" = "Mehr Klarheit in Daten und Einstellungen";
+"Schlafwerte, Zeiträume und Einstellungen sind jetzt übersichtlicher." = "Schlafwerte, Zeiträume und Einstellungen sind jetzt übersichtlicher.";
 "Version" = "Version";
 "Aktuell" = "Aktuell";
 "Versionsverlauf" = "Versionsverlauf";
@@ -12,6 +14,11 @@
 "Der erste Sense-Release" = "Der erste Sense-Release";
 "Gesundheit, Tagesplanung und Reflexion an einem Ort." = "Gesundheit, Tagesplanung und Reflexion an einem Ort.";
 "Apple-Health-Daten zu Schlaf, Herz und Aktivität im Überblick." = "Apple-Health-Daten zu Schlaf, Herz und Aktivität im Überblick.";
+"Schlafdauer wird als Stunden und Minuten angezeigt; Details zeigen die in Apple Health gespeicherten Schlafphasen." = "Schlafdauer wird als Stunden und Minuten angezeigt; Details zeigen die in Apple Health gespeicherten Schlafphasen.";
+"Datenübersicht und Detailansichten teilen dieselben Zeiträume: Tag, Woche, Monat und sechs Monate." = "Datenübersicht und Detailansichten teilen dieselben Zeiträume: Tag, Woche, Monat und sechs Monate.";
+"Die Datenübersicht konzentriert sich auf Gesundheitswerte; Training, Gesundheitsalter und Diagnosen sind dort ausgeblendet." = "Die Datenübersicht konzentriert sich auf Gesundheitswerte; Training, Gesundheitsalter und Diagnosen sind dort ausgeblendet.";
+"Einstellungen öffnen sich als Sheet und gruppieren persönliche Daten, Gesundheit, Allgemein, Mitteilungen, Darstellung, Sense AI und Versionsverlauf." = "Einstellungen öffnen sich als Sheet und gruppieren persönliche Daten, Gesundheit, Allgemein, Mitteilungen, Darstellung, Sense AI und Versionsverlauf.";
+"Akzentfarben lassen sich in der Darstellung auswählen und werden appweit verwendet." = "Akzentfarben lassen sich in der Darstellung auswählen und werden appweit verwendet.";
 "Training und Essen erfassen und den Schlafplan mit Terminen abstimmen." = "Training und Essen erfassen und den Schlafplan mit Terminen abstimmen.";
 "Mit Sense AI über die eigenen Gesundheitsdaten sprechen." = "Mit Sense AI über die eigenen Gesundheitsdaten sprechen.";
 "Wecker in 10 Sekunden testen" = "Wecker in 10 Sekunden testen";

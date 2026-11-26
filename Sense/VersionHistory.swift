@@ -16,12 +16,15 @@ enum SenseReleaseHistory {
     static let releases: [SenseRelease] = [
         SenseRelease(
             version: "1.0",
-            titleKey: "Der erste Sense-Release",
-            summaryKey: "Gesundheit, Tagesplanung und Reflexion an einem Ort.",
+            titleKey: "Mehr Klarheit in Daten und Einstellungen",
+            summaryKey: "Schlafwerte, Zeiträume und Einstellungen sind jetzt übersichtlicher.",
             changeKeys: [
                 "Apple-Health-Daten zu Schlaf, Herz und Aktivität im Überblick.",
-                "Training und Essen erfassen und den Schlafplan mit Terminen abstimmen.",
-                "Mit Sense AI über die eigenen Gesundheitsdaten sprechen.",
+                "Schlafdauer wird als Stunden und Minuten angezeigt; Details zeigen die in Apple Health gespeicherten Schlafphasen.",
+                "Datenübersicht und Detailansichten teilen dieselben Zeiträume: Tag, Woche, Monat und sechs Monate.",
+                "Die Datenübersicht konzentriert sich auf Gesundheitswerte; Training, Gesundheitsalter und Diagnosen sind dort ausgeblendet.",
+                "Einstellungen öffnen sich als Sheet und gruppieren persönliche Daten, Gesundheit, Allgemein, Mitteilungen, Darstellung, Sense AI und Versionsverlauf.",
+                "Akzentfarben lassen sich in der Darstellung auswählen und werden appweit verwendet.",
                 "Sprache automatisch vom Gerät übernehmen oder selbst wählen.",
                 "Geburtsdatum genau angeben und den eigenen Namen in der Begrüßung sehen.",
                 "Sense AI antwortet in der ausgewählten Sprache."

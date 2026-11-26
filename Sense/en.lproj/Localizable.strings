@@ -393,6 +393,8 @@
 "Tagesübersicht" = "Daily overview";
 "Version 1.0" = "Version 1.0";
 "Neu in Sense" = "What’s new in Sense";
+"Mehr Klarheit in Daten und Einstellungen" = "A clearer view of data and settings";
+"Schlafwerte, Zeiträume und Einstellungen sind jetzt übersichtlicher." = "Sleep metrics, date ranges and settings are now easier to navigate.";
 "Version" = "Version";
 "Aktuell" = "Current";
 "Versionsverlauf" = "Version history";
@@ -405,6 +407,11 @@
 "Der erste Sense-Release" = "The first Sense release";
 "Gesundheit, Tagesplanung und Reflexion an einem Ort." = "Health, daily planning and reflection in one place.";
 "Apple-Health-Daten zu Schlaf, Herz und Aktivität im Überblick." = "An overview of Apple Health sleep, heart and activity data.";
+"Schlafdauer wird als Stunden und Minuten angezeigt; Details zeigen die in Apple Health gespeicherten Schlafphasen." = "Sleep duration is shown in hours and minutes; details show the sleep stages recorded in Apple Health.";
+"Datenübersicht und Detailansichten teilen dieselben Zeiträume: Tag, Woche, Monat und sechs Monate." = "The data overview and detail screens use the same ranges: day, week, month and six months.";
+"Die Datenübersicht konzentriert sich auf Gesundheitswerte; Training, Gesundheitsalter und Diagnosen sind dort ausgeblendet." = "The data overview focuses on health metrics; workouts, health age and diagnoses are no longer shown there.";
+"Einstellungen öffnen sich als Sheet und gruppieren persönliche Daten, Gesundheit, Allgemein, Mitteilungen, Darstellung, Sense AI und Versionsverlauf." = "Settings now open as a sheet, with sections for personal details, health, general, notifications, appearance, Sense AI and version history.";
+"Akzentfarben lassen sich in der Darstellung auswählen und werden appweit verwendet." = "Choose an accent color in Appearance and use it throughout the app.";
 "Training und Essen erfassen und den Schlafplan mit Terminen abstimmen." = "Log workouts and meals, and plan sleep around calendar events.";
 "Mit Sense AI über die eigenen Gesundheitsdaten sprechen." = "Talk with Sense AI about your health data.";
 "Beginn" = "Start";

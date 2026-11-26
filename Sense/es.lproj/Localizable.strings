@@ -414,6 +414,8 @@
 "Dein Schlafplan empfiehlt, heute gegen" = "Tu plan de sueño recomienda hoy acostarte sobre las";
 "ins Bett zu gehen." = ".";
 "Neu in Sense" = "Novedades de Sense";
+"Mehr Klarheit in Daten und Einstellungen" = "Datos y ajustes más claros";
+"Schlafwerte, Zeiträume und Einstellungen sind jetzt übersichtlicher." = "Ahora es más fácil consultar el sueño, los periodos de datos y los ajustes.";
 "Version" = "Versión";
 "Aktuell" = "Actual";
 "Versionsverlauf" = "Historial de versiones";
@@ -426,6 +428,11 @@
 "Der erste Sense-Release" = "La primera versión de Sense";
 "Gesundheit, Tagesplanung und Reflexion an einem Ort." = "Salud, planificación diaria y reflexión en un solo lugar.";
 "Apple-Health-Daten zu Schlaf, Herz und Aktivität im Überblick." = "Consulta tus datos de sueño, corazón y actividad de Apple Health.";
+"Schlafdauer wird als Stunden und Minuten angezeigt; Details zeigen die in Apple Health gespeicherten Schlafphasen." = "La duración del sueño se muestra en horas y minutos; los detalles incluyen las fases registradas en Apple Health.";
+"Datenübersicht und Detailansichten teilen dieselben Zeiträume: Tag, Woche, Monat und sechs Monate." = "El resumen y las vistas de detalle comparten los mismos periodos: día, semana, mes y seis meses.";
+"Die Datenübersicht konzentriert sich auf Gesundheitswerte; Training, Gesundheitsalter und Diagnosen sind dort ausgeblendet." = "El resumen de datos se centra en las métricas de salud; los entrenamientos, la edad de salud y los diagnósticos ya no aparecen ahí.";
+"Einstellungen öffnen sich als Sheet und gruppieren persönliche Daten, Gesundheit, Allgemein, Mitteilungen, Darstellung, Sense AI und Versionsverlauf." = "Los ajustes se abren en una hoja con secciones para datos personales, salud, general, notificaciones, apariencia, Sense AI e historial de versiones.";
+"Akzentfarben lassen sich in der Darstellung auswählen und werden appweit verwendet." = "Elige un color de acento en Apariencia para usarlo en toda la app.";
 "Training und Essen erfassen und den Schlafplan mit Terminen abstimmen." = "Registra entrenamientos y comidas, y planifica el sueño según tu calendario.";
 "Mit Sense AI über die eigenen Gesundheitsdaten sprechen." = "Habla con Sense AI sobre tus datos de salud.";
 "Wecker in 10 Sekunden testen" = "Probar la alarma en 10 segundos";
