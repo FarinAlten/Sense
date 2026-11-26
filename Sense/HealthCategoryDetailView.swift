@@ -2,277 +2,260 @@ import Charts
 import SwiftUI
 
 struct HealthCategoryDetailView: View {
+    @Environment(HealthAccessManager.self) private var health
+    @AppStorage("healthy.dataRange") private var selectedRange = HealthDataRange.week.rawValue
     @State private var isShowingSettings = false
+
     let category: HealthCategory
-    let selectedRange: String
 
-    private var value: String {
-        switch category {
-        case .sleep:
-            switch selectedRange {
-            case "Tag": "7 Std. 42 Min."
-            case "Monat": "7 Std. 30 Min."
-            case "6 Mon.": "7 Std. 24 Min."
-            default: "7 Std. 36 Min."
-            }
+    private var activeRange: HealthDataRange { HealthDataRange(rawValue: selectedRange) ?? .week }
+
+    private var metrics: [(String, String, String, Double?)] {
+        let data = health.snapshot
+        let sleep = activeRange == .day ? data.sleepHours : average(.sleep)
+        let sleepTitle = activeRange == .day
+            ? SenseLanguage.text("Schlafdauer letzte Nacht")
+            : "\(SenseLanguage.text("Schlafdauer (Ø)")) · \(periodDescription)"
+        let core: [(String, String, String, Double?)] = switch category {
+        case .sleep: [(sleepTitle, SenseLanguage.sleepDuration(sleep), "", sleep)]
         case .heart:
-            switch selectedRange {
-            case "Tag": "58 ms"
-            case "Monat": "54 ms"
-            case "6 Mon.": "55 ms"
-            default: "56 ms"
-            }
+            [(scopedTitle("Herzfrequenzvariabilität (HRV)"), value(rangeValue(.hrv, fallback: data.hrvMilliseconds)), "ms", rangeValue(.hrv, fallback: data.hrvMilliseconds)),
+             (scopedTitle("Ruhepuls"), value(rangeValue(.restingHeartRate, fallback: data.restingHeartRate)), "bpm", rangeValue(.restingHeartRate, fallback: data.restingHeartRate)),
+             (scopedTitle("Herzfrequenz"), value(rangeValue(.heartRate, fallback: data.heartRate)), "bpm", rangeValue(.heartRate, fallback: data.heartRate)),
+             (scopedTitle("Gehpuls"), value(rangeValue(.walkingHeartRate, fallback: data.walkingHeartRate)), "bpm", rangeValue(.walkingHeartRate, fallback: data.walkingHeartRate)),
+             (scopedTitle("Blutsauerstoff"), rangeValue(.oxygenSaturation, fallback: data.oxygenSaturation).map { value($0) + " %" } ?? "–", "", rangeValue(.oxygenSaturation, fallback: data.oxygenSaturation))]
         case .activity:
-            switch selectedRange {
-            case "Tag": "10.230"
-            case "Monat": "8.100"
-            case "6 Mon.": "7.950"
-            default: "8.420"
-            }
+            [(scopedTitle("Schritte heute"), value(rangeValue(.steps, fallback: data.steps)), "", rangeValue(.steps, fallback: data.steps)),
+             (scopedTitle("Gehstrecke"), rangeValue(.walkingDistance, fallback: data.walkingDistanceMeters).map { value($0 / 1000, digits: 1) + " km" } ?? "–", "", rangeValue(.walkingDistance, fallback: data.walkingDistanceMeters)),
+             (scopedTitle("Aktive Energie"), value(rangeValue(.activeEnergy, fallback: data.activeEnergyKilocalories)), "kcal", rangeValue(.activeEnergy, fallback: data.activeEnergyKilocalories)),
+             (scopedTitle("Trainingszeit"), value(rangeValue(.exercise, fallback: data.exerciseMinutes)), SenseLanguage.text("Min."), rangeValue(.exercise, fallback: data.exerciseMinutes)),
+             (scopedTitle("Stehzeit"), rangeValue(.stand, fallback: data.standHours).map { value($0, digits: 1) + " \(SenseLanguage.text("Std."))" } ?? "–", "", rangeValue(.stand, fallback: data.standHours)),
+             (scopedTitle("Treppen"), value(rangeValue(.flights, fallback: data.flights)), SenseLanguage.text("Stockwerke"), rangeValue(.flights, fallback: data.flights))]
         case .mindfulness:
-            switch selectedRange {
-            case "Tag": "12 Min."
-            case "Monat": "16 Min."
-            case "6 Mon.": "15 Min."
-            default: "18 Min."
+            [(scopedTitle("Achtsamkeit heute"), value(rangeValue(.mindfulness, fallback: data.mindfulMinutes)), SenseLanguage.text("Min."), rangeValue(.mindfulness, fallback: data.mindfulMinutes))]
+        case .body:
+            [(SenseLanguage.text("Körpergewicht"), rangeValue(.bodyMass, fallback: data.bodyMassKilograms).map { value($0, digits: 1) + " kg" } ?? "–", "", rangeValue(.bodyMass, fallback: data.bodyMassKilograms)),
+             (SenseLanguage.text("Körperfett"), rangeValue(.bodyFat, fallback: data.bodyFatPercentage).map { value($0, digits: 1) + " %" } ?? "–", "", rangeValue(.bodyFat, fallback: data.bodyFatPercentage)),
+             (SenseLanguage.text("Größe"), data.heightMeters.map { value($0 * 100, digits: 0) + " cm" } ?? "–", "", data.heightMeters)]
+        default: []
+        }
+        let additional = HealthCatalogMetric.metrics(for: category).map { metric -> (String, String, String, Double?) in
+            let points = filtered(health.snapshot.catalogHistory[metric.id] ?? [])
+            guard !points.isEmpty else { return (SenseLanguage.text(metric.name), "–", metric.unitLabel, nil) }
+            let aggregate = metric.isCumulative
+                ? points.reduce(0) { $0 + $1.value }
+                : points.map(\.value).reduce(0, +) / Double(points.count)
+            return (SenseLanguage.text(metric.name), value(aggregate, digits: 1), metric.unitLabel, aggregate)
+        }
+        return core + additional
+    }
+
+    private var chartData: [HealthSamplePoint] {
+        if ![HealthCategory.sleep, .heart, .activity, .mindfulness, .body].contains(category) {
+            guard let selectedMetric = HealthCatalogMetric.metrics(for: category).first(where: { !(health.snapshot.catalogHistory[$0.id] ?? []).isEmpty }) else {
+                return []
             }
-        case .body: "68,4 kg"
+            return filtered(health.snapshot.catalogHistory[selectedMetric.id] ?? [])
         }
+        let points = health.snapshot.history[healthMetric] ?? []
+        return filtered(points)
     }
 
-    private var periodDescription: String {
-        switch selectedRange {
-        case "Tag": "Heute"
-        case "Monat": "Dieser Monat"
-        case "6 Mon.": "Letzte 6 Monate"
-        default: "Diese Woche"
-        }
+    private func filtered(_ points: [HealthSamplePoint]) -> [HealthSamplePoint] {
+        let start = category == .sleep ? activeRange.sleepStartDate : activeRange.startDate
+        return points.filter { $0.date >= start }
     }
 
-    private var measureLabel: String {
+    private var healthMetric: HealthMetric {
         switch category {
-        case .sleep: "DURCHSCHNITT PRO NACHT"
-        case .heart: "HERZFREQUENZVARIABILITÄT · MITTEL"
-        case .activity: "SCHRITTE PRO TAG · MITTEL"
-        case .mindfulness: "ACHTSAMKEIT PRO TAG · MITTEL"
-        case .body: "LETZTE MESSUNG"
+        case .sleep: .sleep
+        case .heart: .hrv
+        case .activity: .steps
+        case .mindfulness: .mindfulness
+        case .body: .bodyMass
+        default: .steps
         }
     }
 
-    private var description: String {
-        switch category {
-        case .sleep: "Schlaf gibt deinem Körper Zeit zur Regeneration. Dauer und Regelmäßigkeit zusammen zeigen, wie sich deine Nächte entwickeln."
-        case .heart: "Die Herzfrequenzvariabilität beschreibt die kleinen Abstände zwischen Herzschlägen. Betrachte Veränderungen am besten im Vergleich zu deinem eigenen Verlauf."
-        case .activity: "Deine Schritte zeigen Bewegung im Alltag. Auch kurze Wege und kleine Pausen summieren sich über den Tag."
-        case .mindfulness: "Erfasste Achtsamkeitsminuten helfen dir, ruhige Momente im Alltag sichtbar zu machen."
-        case .body: "Körpermessungen sind Momentaufnahmen. Aussagekräftiger ist ein längerfristiger Verlauf unter ähnlichen Bedingungen."
-        }
+    private func rangeValue(_ metric: HealthMetric, fallback: Double?) -> Double? {
+        guard activeRange != .day else { return fallback }
+        let points = filtered(health.snapshot.history[metric] ?? [])
+        guard !points.isEmpty else { return nil }
+        return points.map(\.value).reduce(0, +) / Double(points.count)
     }
 
-    private var secondaryMetrics: [(String, String)] {
-        switch category {
-        case .sleep: [("Schlafeffizienz", "91 %"), ("Zeit im Bett", "8 Std. 21 Min."), ("Tiefschlaf", "1 Std. 34 Min."), ("REM-Schlaf", "1 Std. 48 Min."), ("Regelmäßigkeit", "Gut")]
-        case .heart: [("Ruhepuls", "54 bpm"), ("Gehpuls", "96 bpm"), ("Herzfrequenz beim Gehen", "104 bpm"), ("Letzte HRV-Messung", "58 ms"), ("Blutsauerstoff", "98 %")]
-        case .activity: [("Gehstrecke", "6,2 km"), ("Aktive Energie", "438 kcal"), ("Trainingsminuten", "42 Min."), ("Stehstunden", "11 Std."), ("Treppen", "8 Stockwerke")]
-        case .mindfulness: [("Sitzungen", "2"), ("Längste Sitzung", "10 Min."), ("Diese Woche", "96 Min."), ("Atemübungen", "1")]
-        case .body: [("Größe", "172 cm"), ("Körperfett", "22,1 %"), ("Letzte Erfassung", "Heute, 07:10"), ("Trend", "Stabil")]
+    private func scopedTitle(_ key: String) -> String {
+        guard activeRange != .day else { return SenseLanguage.text(key) }
+        let averageKey: String
+        switch key {
+        case "Schritte heute": averageKey = "Schritte"
+        case "Achtsamkeit heute": averageKey = "Achtsamkeit"
+        default: averageKey = key
         }
+        return "\(SenseLanguage.text(averageKey)) · Ø"
     }
 
     var body: some View {
         ZStack {
-            Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
+            SensePalette.background.ignoresSafeArea()
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 18) {
+                    HealthDataRangePicker(selection: $selectedRange)
                     summaryCard
                     chartCard
+                    if category == .sleep { sleepPhasesSection }
                     detailRows
-                    explanation
-                    Text("Beispieldaten · nicht aus Apple Health gelesen")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.primary.opacity(0.3))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, 16)
-                .padding(.bottom, 30)
-                .frame(maxWidth: 560)
+                .padding(.top, 12)
+                .padding(.bottom, 24)
+                .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
             }
         }
-        .navigationTitle(category.rawValue)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
+        .navigationTitle(category.title)
+        .navigationBarTitleDisplayMode(.large)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    isShowingSettings = true
-                } label: {
-                    Image(systemName: "gearshape")
-                }
-                .accessibilityLabel("Einstellungen")
+                SettingsGlassButton(inToolbar: true) { isShowingSettings = true }
             }
         }
-        .navigationDestination(isPresented: $isShowingSettings) {
-            SettingsView()
+        .settingsSheet(isPresented: $isShowingSettings)
+        .task {
+            await health.refresh()
+            await health.refreshCatalog()
         }
-        .background(Color(uiColor: .systemGroupedBackground))
     }
 
     private var summaryCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 7) {
-                Image(systemName: category.symbol)
-                    .foregroundStyle(category.color)
-                Text(measureLabel)
-                    .font(.system(size: 9, weight: .semibold, design: .rounded))
-                    .tracking(1.1)
-                    .foregroundStyle(.primary.opacity(0.5))
+                Image(systemName: category.symbol).foregroundStyle(category.color)
+                Text(category.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
             }
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(value)
-                    .font(.system(size: 34, weight: .light, design: .rounded))
-                    .monospacedDigit()
-                    .tracking(-0.8)
-                    .foregroundStyle(.primary)
-                Spacer()
-                Text("Persönlicher Verlauf")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(category.color)
-            }
-            Text(periodDescription)
-                .font(.system(size: 12))
-                .foregroundStyle(.primary.opacity(0.45))
+            Text(metrics.first(where: { $0.1 != "–" })?.1 ?? "–")
+                .font(.system(.largeTitle, weight: .regular))
+                .monospacedDigit()
         }
-        .padding(19)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .healthPanel(cornerRadius: 21)
+        .healthPanel()
     }
 
     private var chartCard: some View {
-        VStack(alignment: .leading, spacing: 17) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("VERLAUF")
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .tracking(1.1)
-                    .foregroundStyle(.primary.opacity(0.48))
+                Text("Verlauf").font(.headline)
                 Spacer()
-                Text(selectedRange.uppercased())
-                    .font(.system(size: 9, weight: .medium, design: .rounded))
-                    .tracking(0.7)
-                    .foregroundStyle(.primary.opacity(0.36))
+                Text(activeRange.label).font(.caption).foregroundStyle(.secondary)
             }
-            DetailTrendChart(category: category, range: selectedRange)
-                .frame(height: 120)
-            HStack {
-                ForEach(chartLabels, id: \.self) { label in
-                    Text(label)
-                    if label != chartLabels.last { Spacer() }
+            if chartData.isEmpty {
+                ContentUnavailableView("Keine Messungen", systemImage: "chart.xyaxis.line",
+                                       description: Text("Für diesen Zeitraum sind in Apple Health keine Werte vorhanden."))
+                    .frame(height: 130)
+            } else {
+                Chart(chartData) { point in
+                    LineMark(x: .value("Datum", point.date, unit: .day), y: .value("Messwert", point.value))
+                        .interpolationMethod(.catmullRom)
+                        .foregroundStyle(category.color)
+                    PointMark(x: .value("Datum", point.date, unit: .day), y: .value("Messwert", point.value))
+                        .foregroundStyle(category.color)
                 }
+                .chartXAxis { AxisMarks(values: .automatic(desiredCount: 5)) }
+                .chartYAxis { AxisMarks(position: .leading) }
+                .frame(height: 130)
+                .accessibilityLabel("\(SenseLanguage.text("Verlauf von")) \(category.title) \(SenseLanguage.text("für")) \(activeRange.label)")
             }
-            .font(.system(size: 8, weight: .medium, design: .rounded))
-            .tracking(0.6)
-            .foregroundStyle(.primary.opacity(0.32))
         }
-        .padding(19)
-        .healthPanel(cornerRadius: 21)
+        .padding(16)
+        .healthPanel()
     }
 
-    private var chartLabels: [String] {
-        switch selectedRange {
-        case "Tag": ["06", "09", "12", "15", "18", "21", "24"]
-        case "Monat": ["1.", "5.", "10.", "15.", "20.", "25.", "30."]
-        case "6 Mon.": ["MAI", "JUN", "JUL", "AUG", "SEP", "OKT", "NOV"]
-        default: ["MO", "DI", "MI", "DO", "FR", "SA", "SO"]
+    private var sleepPhasesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Schlafphasen").font(.headline)
+                Spacer()
+                Text("Letzte Nacht").font(.caption).foregroundStyle(.secondary)
+            }
+            if health.snapshot.sleepPhases.isEmpty {
+                ContentUnavailableView("Keine Schlafphasen", systemImage: "bed.double",
+                                       description: Text("Für diese Nacht liegen in Apple Health keine Schlafphasen vor."))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(health.snapshot.sleepPhases.enumerated()), id: \.element.id) { index, phase in
+                        HStack(spacing: 12) {
+                            Capsule()
+                                .fill(sleepStageColor(phase.stage))
+                                .frame(width: 4, height: 34)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(SenseLanguage.text(phase.stage.title)).font(.subheadline.weight(.medium))
+                                Text("\(SenseLanguage.time(phase.startDate)) – \(SenseLanguage.time(phase.endDate))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            Text("\(phase.durationMinutes.formatted(.number.precision(.fractionLength(0)))) \(SenseLanguage.text("Min."))")
+                                .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 10)
+                        if index < health.snapshot.sleepPhases.count - 1 {
+                            Rectangle().fill(SensePalette.edge).frame(height: 1)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .healthPanel()
+    }
+
+    private func sleepStageColor(_ stage: HealthSleepStage) -> Color {
+        switch stage {
+        case .awake: .orange
+        case .deep: .indigo
+        case .rem: .purple
+        case .core, .unspecified: SensePalette.accent
+        case .inBed, .other: .secondary
         }
     }
 
     private var detailRows: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("WEITERE MESSWERTE")
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                .tracking(1.1)
-                .foregroundStyle(.primary.opacity(0.46))
+            Text("MESSWERTE")
+                .font(.headline)
+                .foregroundStyle(.primary)
             VStack(spacing: 0) {
-                ForEach(Array(secondaryMetrics.enumerated()), id: \.offset) { index, metric in
+                ForEach(Array(metrics.enumerated()), id: \.offset) { index, metric in
                     HStack {
-                        Text(metric.0)
-                            .font(.system(size: 13))
-                            .foregroundStyle(.primary.opacity(0.72))
+                        Text(metric.0).font(.body).foregroundStyle(.primary)
                         Spacer()
-                        Text(metric.1)
-                            .font(.system(size: 13, weight: .medium, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.primary.opacity(0.92))
+                        Text(metric.1).font(.body.weight(.medium)).monospacedDigit()
                     }
-                    .padding(.vertical, 14)
-                    if index < secondaryMetrics.count - 1 {
-                        Rectangle().fill(.primary.opacity(0.09)).frame(height: 0.6)
-                    }
+                    .padding(.vertical, 12)
+                    if index < metrics.count - 1 { Rectangle().fill(.primary.opacity(0.09)).frame(height: 0.6) }
                 }
             }
             .padding(.horizontal, 16)
-            .healthPanel(cornerRadius: 19)
+            .healthPanel()
         }
     }
 
-    private var explanation: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text("DIESE MESSUNG")
-                .font(.system(size: 9, weight: .semibold, design: .rounded))
-                .tracking(1)
-                .foregroundStyle(.primary.opacity(0.42))
-            Text(description)
-                .font(.system(size: 13))
-                .foregroundStyle(.primary.opacity(0.62))
-                .lineSpacing(4)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(17)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(category.color.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-    }
-}
-
-private struct DetailTrendChart: View {
-    let category: HealthCategory
-    let range: String
-
-    private var values: [CGFloat] {
-        let samples: [CGFloat] = switch category {
-        case .sleep: [0.45, 0.7, 0.61, 0.83, 0.65, 0.9, 0.74, 0.78, 0.54, 0.86, 0.68, 0.92, 0.7, 0.82, 0.6, 0.78, 0.9]
-        case .heart: [0.41, 0.55, 0.48, 0.68, 0.57, 0.75, 0.63, 0.8, 0.67, 0.87, 0.72, 0.81, 0.65, 0.76, 0.88, 0.69, 0.79]
-        case .activity: [0.3, 0.62, 0.47, 0.82, 0.59, 0.91, 0.73, 0.55, 0.78, 0.96, 0.69, 0.85, 0.51, 0.73, 0.88, 0.64, 0.8]
-        case .mindfulness: [0.25, 0.5, 0.3, 0.65, 0.42, 0.72, 0.55, 0.4, 0.8, 0.62, 0.35, 0.7, 0.52, 0.85, 0.45, 0.68, 0.78]
-        case .body: [0.67, 0.68, 0.66, 0.69, 0.68, 0.7, 0.69, 0.67, 0.68, 0.71, 0.69, 0.68, 0.7, 0.69, 0.68, 0.7, 0.69]
-        }
-        let adjustment: CGFloat = switch range {
-        case "Tag": 0.06
-        case "Monat": -0.03
-        case "6 Mon.": -0.06
-        default: 0
-        }
-        return samples.map { min(max($0 + adjustment, 0.1), 0.96) }
+    private var periodDescription: String {
+        activeRange.periodLabel
     }
 
-    var body: some View {
-        Chart {
-            RuleMark(y: .value("Referenz", 0.5))
-                .foregroundStyle(.primary.opacity(0.12))
-            ForEach(values.indices, id: \.self) { index in
-                LineMark(
-                    x: .value("Messpunkt", index),
-                    y: .value("Wert", Double(values[index]))
-                )
-                .interpolationMethod(.catmullRom)
-                .foregroundStyle(category.color)
-            }
-        }
-        .chartXAxis(.hidden)
-        .chartYAxis(.hidden)
-        .chartYScale(domain: 0...1)
-        .accessibilityLabel("\(category.rawValue), \(range)")
+    private func average(_ metric: HealthMetric) -> Double? {
+        let points = filtered(health.snapshot.history[metric] ?? [])
+        guard !points.isEmpty else { return nil }
+        return points.map(\.value).reduce(0, +) / Double(points.count)
+    }
+
+    private func value(_ value: Double?, digits: Int = 0) -> String {
+        guard let value else { return "–" }
+        return value.formatted(.number.locale(SenseLanguage.locale).precision(.fractionLength(digits)))
     }
 }

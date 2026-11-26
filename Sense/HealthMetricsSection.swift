@@ -2,45 +2,65 @@ import Charts
 import SwiftUI
 
 struct HealthMetricsSection: View {
+    @Environment(HealthAccessManager.self) private var health
+    let isActive: Bool
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Schlaf & Erholung")
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(.primary)
+                    .font(.title3.weight(.semibold))
                 Spacer()
-                Text("LETZTE NACHT")
-                    .font(.system(size: 9, weight: .semibold, design: .rounded))
-                    .tracking(1)
+                Text("Letzte Nacht")
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }
 
-            HStack(spacing: 12) {
-                NavigationLink {
-                    HealthCategoryDetailView(category: .sleep, selectedRange: "Woche")
-                } label: {
-                    HealthMetricCard(
-                        title: "Schlaf", value: "7", unit: "42 Min.",
-                        symbol: "bed.double.fill", footnote: "96 % Effizienz · 24 Min. unter Ziel",
-                        accent: .indigo,
-                        bars: [0.34, 0.55, 0.43, 0.73, 0.52, 0.82, 0.61, 0.9, 0.67, 0.48, 0.75, 0.58]
-                    )
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 12) {
+                    sleepCard
+                    recoveryCard
                 }
-                .buttonStyle(.plain)
-
-                NavigationLink {
-                    HealthCategoryDetailView(category: .heart, selectedRange: "Woche")
-                } label: {
-                    HealthMetricCard(
-                        title: "Erholung", value: "58", unit: "ms HRV",
-                        symbol: "waveform.path.ecg", footnote: "Im persönlichen Bereich",
-                        accent: .red,
-                        bars: [0.52, 0.4, 0.67, 0.55, 0.74, 0.45, 0.83, 0.62, 0.49, 0.7, 0.57, 0.78]
-                    )
+                VStack(spacing: 12) {
+                    sleepCard
+                    recoveryCard
                 }
-                .buttonStyle(.plain)
             }
         }
+        .task(id: isActive) {
+            guard isActive else { return }
+            await health.refresh()
+        }
+    }
+
+    private func chartValues(_ metric: HealthMetric) -> [CGFloat] {
+        (health.snapshot.history[metric] ?? []).suffix(12).map { CGFloat($0.value) }
+    }
+
+    private var sleepCard: some View {
+        NavigationLink {
+            HealthCategoryDetailView(category: .sleep)
+        } label: {
+            HealthMetricCard(
+                title: "Schlaf", value: SenseLanguage.sleepDuration(health.snapshot.sleepHours),
+                unit: "", symbol: "bed.double.fill",
+                accent: SensePalette.accent, bars: chartValues(.sleep)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var recoveryCard: some View {
+        NavigationLink {
+            HealthCategoryDetailView(category: .heart)
+        } label: {
+            HealthMetricCard(
+                title: "Erholung", value: health.snapshot.hrvMilliseconds.map { $0.formatted(.number.precision(.fractionLength(0))) } ?? "–",
+                unit: "ms", symbol: "waveform.path.ecg",
+                accent: SensePalette.accent, bars: chartValues(.hrv)
+            )
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -49,7 +69,6 @@ private struct HealthMetricCard: View {
     let value: String
     let unit: String
     let symbol: String
-    let footnote: String
     let accent: Color
     let bars: [CGFloat]
 
@@ -57,60 +76,56 @@ private struct HealthMetricCard: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Image(systemName: symbol)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.body.weight(.medium))
                     .foregroundStyle(accent)
+                Text(SenseLanguage.text(title))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
                 Spacer(minLength: 4)
-                Text(title.uppercased())
-                    .font(.system(size: 9, weight: .semibold, design: .rounded))
-                    .tracking(0.9)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
             }
 
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(value)
-                    .font(.system(size: 32, weight: .light, design: .rounded))
+                    .font(.system(.title2, weight: .regular))
                     .monospacedDigit()
-                    .tracking(-1.1)
-                    .foregroundStyle(.primary)
-                Text(title == "Schlaf" ? "Std." : "ms")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-
-            Text(title == "Schlaf" ? unit : "Herzratenvariabilität")
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-
-            Chart {
-                ForEach(bars.indices, id: \.self) { index in
-                    BarMark(
-                        x: .value("Messung", index),
-                        y: .value("Wert", Double(bars[index]))
-                    )
-                    .foregroundStyle(accent.opacity(index == bars.count - 1 ? 0.9 : 0.45))
-                    .cornerRadius(3)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                if !unit.isEmpty {
+                    Text(unit)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
                 }
             }
-            .chartXAxis(.hidden)
-            .chartYAxis(.hidden)
-            .chartYScale(domain: 0...1)
-            .frame(height: 34)
-            .accessibilityLabel("\(title), Verlauf der letzten zwölf Messungen")
+            .minimumScaleFactor(0.8)
 
-            Text(footnote)
-                .font(.system(size: 9))
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .minimumScaleFactor(0.75)
-                .frame(height: 24, alignment: .topLeading)
+            Group {
+                if !bars.isEmpty {
+                    Chart {
+                        ForEach(bars.indices, id: \.self) { index in
+                            BarMark(
+                                x: .value("Messung", index),
+                                y: .value("Wert", Double(bars[index])),
+                                width: .fixed(8)
+                            )
+                                .foregroundStyle(accent)
+                                .cornerRadius(3)
+                        }
+                    }
+                    .chartXAxis(.hidden)
+                    .chartYAxis(.hidden)
+                    .accessibilityLabel("\(SenseLanguage.text(title)), \(SenseLanguage.text("Verlauf der letzten Messungen"))")
+                } else {
+                    Label("Noch keine Daten", systemImage: "heart.text.square")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(height: 34, alignment: .center)
         }
         .padding(15)
+        .frame(maxWidth: .infinity, minHeight: 164, alignment: .topLeading)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .healthCard(cornerRadius: 22)
-        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .healthCard(cornerRadius: 14)
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }

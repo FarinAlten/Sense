@@ -1,35 +1,30 @@
 import SwiftUI
 
 struct DashboardHeader: View {
+    @AppStorage("healthy.profileName") private var profileName = ""
+    let onSettings: () -> Void
     private var greeting: String {
+        let key: String
         switch Calendar.current.component(.hour, from: .now) {
-        case 5..<12: "Guten Morgen."
-        case 12..<18: "Guten Tag."
-        default: "Guten Abend."
+        case 5..<12: key = "Guten Morgen."
+        case 12..<18: key = "Guten Tag."
+        default: key = "Guten Abend."
         }
-    }
-
-    private var date: String {
-        Date.now.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(Locale(identifier: "de_DE")))
+        let localizedGreeting = SenseLanguage.text(key)
+        let name = profileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return localizedGreeting }
+        return "\(localizedGreeting.dropLast()), \(name)."
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(greeting)
-                .font(.system(size: 34, weight: .semibold))
-                .tracking(-0.7)
-                .foregroundStyle(.primary)
-
-            HStack(spacing: 7) {
-                Text(date)
-                    .font(.system(size: 14))
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top) {
+                Text(SenseLanguage.text(greeting))
+                    .font(.largeTitle.weight(.medium))
+                    .foregroundStyle(.primary)
                 Spacer()
-                Label("Beispieldaten", systemImage: "heart.text.square")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                SettingsGlassButton(action: onSettings)
             }
         }
-        .accessibilityElement(children: .combine)
     }
 }

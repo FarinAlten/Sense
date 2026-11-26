@@ -7,8 +7,16 @@ enum HealthCategory: String, CaseIterable, Identifiable {
     case activity = "Aktivität"
     case mindfulness = "Achtsamkeit"
     case body = "Körper"
+    case mobility = "Mobilität"
+    case nutrition = "Ernährung"
+    case respiratory = "Atmung"
+    case hearing = "Hören"
+    case reproductive = "Zyklus & Temperatur"
+    case vitals = "Vitalwerte"
+    case other = "Weitere Werte"
 
     var id: String { rawValue }
+    var title: String { SenseLanguage.text(rawValue) }
     var symbol: String {
         switch self {
         case .sleep: "bed.double.fill"
@@ -16,249 +24,289 @@ enum HealthCategory: String, CaseIterable, Identifiable {
         case .activity: "figure.walk"
         case .mindfulness: "brain.head.profile"
         case .body: "scalemass.fill"
+        case .mobility: "figure.walk.motion"
+        case .nutrition: "fork.knife"
+        case .respiratory: "lungs.fill"
+        case .hearing: "ear"
+        case .reproductive: "thermometer.medium"
+        case .vitals: "waveform.path.ecg"
+        case .other: "chart.bar.xaxis"
         }
     }
     var color: Color {
+        SensePalette.accent
+    }
+}
+
+enum HealthDataRange: String, CaseIterable, Identifiable {
+    case day = "Tag"
+    case week = "Woche"
+    case month = "Monat"
+    case sixMonths = "6 Monate"
+
+    var id: String { rawValue }
+    var label: String { SenseLanguage.text(rawValue) }
+    var days: Int {
         switch self {
-        case .sleep: .indigo
-        case .heart: .red
-        case .activity: .green
-        case .mindfulness: .cyan
-        case .body: .orange
+        case .day: 1
+        case .week: 7
+        case .month: 30
+        case .sixMonths: 180
         }
+    }
+    var periodLabel: String {
+        switch self {
+        case .day: SenseLanguage.text("Heute")
+        case .week: SenseLanguage.text("Diese Woche")
+        case .month: SenseLanguage.text("Dieser Monat")
+        case .sixMonths: SenseLanguage.text("Letzte 6 Monate")
+        }
+    }
+    var startDate: Date {
+        let today = Calendar.current.startOfDay(for: .now)
+        return Calendar.current.date(byAdding: .day, value: -(days - 1), to: today) ?? today
+    }
+    var sleepStartDate: Date {
+        guard self == .day else { return startDate }
+        return Calendar.current.date(byAdding: .day, value: -1, to: startDate) ?? startDate
     }
 }
 
 struct DataOverviewView: View {
-    @State private var selectedRange = "Woche"
+    @Environment(HealthAccessManager.self) private var health
+    @AppStorage("healthy.profileGender") private var profileGender = "unspecified"
+    let isActive: Bool
+    @AppStorage("healthy.dataRange") private var selectedRange = HealthDataRange.week.rawValue
     @State private var selectedCategory: HealthCategory?
     @State private var isShowingSettings = false
-    private let ranges = ["Tag", "Woche", "Monat", "6 Mon."]
 
     var body: some View {
         NavigationStack {
             ZStack {
-                Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
+                SensePalette.background.ignoresSafeArea()
                 ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 27) {
-                        header
+                    VStack(alignment: .leading, spacing: 22) {
                         rangePicker
+                        if health.isLoadingCatalog { catalogLoading }
                         favoritesSection
                         categorySection
-                        insight
-                        PrivacyFooter()
                     }
                     .padding(.horizontal, 20)
-                    .padding(.top, 14)
-                    .padding(.bottom, 34)
-                    .frame(maxWidth: 560)
+                    .padding(.top, 12)
+                    .padding(.bottom, 112)
+                    .frame(maxWidth: 680)
                     .frame(maxWidth: .infinity)
                 }
             }
+            .navigationDestination(item: $selectedCategory) { category in
+                HealthCategoryDetailView(category: category)
+            }
+            .settingsSheet(isPresented: $isShowingSettings)
+            .navigationTitle("Übersicht")
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        isShowingSettings = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
-                    .accessibilityLabel("Einstellungen")
+                    SettingsGlassButton(inToolbar: true) { isShowingSettings = true }
                 }
             }
-            .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(item: $selectedCategory) { category in
-                HealthCategoryDetailView(category: category, selectedRange: selectedRange)
-            }
-            .navigationDestination(isPresented: $isShowingSettings) {
-                SettingsView()
-            }
         }
-        .tint(.accentColor)
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text("GESUNDHEIT")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .tracking(1.25)
-                    .foregroundStyle(.primary.opacity(0.52))
-                Spacer()
-            }
-            Text("Daten")
-                .font(.system(size: 34, weight: .bold))
-                .tracking(-0.7)
-                .foregroundStyle(.primary)
-            Text("Deine Gesundheit im Überblick.")
-                .font(.system(size: 15))
-                .foregroundStyle(.primary.opacity(0.53))
+        .tint(SensePalette.accent)
+        .task(id: isActive) {
+            guard isActive else { return }
+            await health.refresh()
+            await health.refreshCatalog()
         }
     }
 
     private var rangePicker: some View {
-        Picker("Zeitraum", selection: $selectedRange) {
-            ForEach(ranges, id: \.self) { range in
-                Text(range).tag(range)
-            }
+        HealthDataRangePicker(selection: $selectedRange)
+    }
+
+    private var catalogLoading: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("Health-Daten werden aktualisiert …")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
-        .pickerStyle(.segmented)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
     private var favoritesSection: some View {
         VStack(alignment: .leading, spacing: 13) {
-            sectionTitle("Favoriten", trailing: nil)
+            sectionTitle("Favoriten")
             VStack(spacing: 0) {
-                Button { selectedCategory = .sleep } label: {
-                    FavoriteDataRow(category: .sleep, value: sleepAverage, unit: "Std.", detail: selectedRange == "Tag" ? "Schlafdauer · letzte Nacht" : "Schlafdauer · Ø pro Nacht", chart: trend(for: .sleep))
-                }
-                .buttonStyle(.plain)
+                favoriteRow(.sleep, value: SenseLanguage.sleepDuration(average(.sleep)), unit: "", detail: "Schlafdauer · \(HealthDataRange(rawValue: selectedRange)?.periodLabel ?? HealthDataRange.week.periodLabel)")
                 rowDivider
-                Button { selectedCategory = .heart } label: {
-                    FavoriteDataRow(category: .heart, value: heartAverage, unit: "ms", detail: "Herzfrequenzvariabilität · Ø", chart: trend(for: .heart))
-                }
-                .buttonStyle(.plain)
+                favoriteRow(.heart, value: format(average(.hrv)), unit: "ms", detail: "Herzfrequenzvariabilität · \(HealthDataRange(rawValue: selectedRange)?.periodLabel ?? HealthDataRange.week.periodLabel)")
                 rowDivider
-                Button { selectedCategory = .activity } label: {
-                    FavoriteDataRow(category: .activity, value: stepsAverage, unit: "Schritte", detail: "Pro Tag · Ø", chart: trend(for: .activity))
-                }
-                .buttonStyle(.plain)
+                favoriteRow(.activity, value: format(average(.steps)), unit: "Schritte", detail: "Pro Tag · \(HealthDataRange(rawValue: selectedRange)?.periodLabel ?? HealthDataRange.week.periodLabel)")
             }
-            .healthPanel(cornerRadius: 20)
+            .healthPanel()
         }
+    }
+
+    private func favoriteRow(_ category: HealthCategory, value: String, unit: String, detail: String) -> some View {
+        Button { selectedCategory = category } label: {
+            FavoriteDataRow(category: category, value: value, unit: unit, detail: detail,
+                            chart: normalizedHistory(metric(for: category)))
+        }
+        .buttonStyle(.plain)
     }
 
     private var categorySection: some View {
         VStack(alignment: .leading, spacing: 13) {
-            sectionTitle("Kategorien", trailing: nil)
+            sectionTitle("Kategorien")
             VStack(spacing: 0) {
-                ForEach(Array(HealthCategory.allCases.enumerated()), id: \.element.id) { index, category in
+                ForEach(Array(visibleCategories.enumerated()), id: \.element.id) { index, category in
                     Button { selectedCategory = category } label: {
-                        HStack(spacing: 13) {
-                            Image(systemName: category.symbol)
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(category.color)
-                                .frame(width: 25)
-                            Text(category.rawValue)
-                                .font(.system(size: 15, weight: .regular))
-                                .foregroundStyle(.primary.opacity(0.92))
-                            Spacer()
-                            Text(categorySummary(category))
-                                .font(.system(size: 12))
-                                .foregroundStyle(.primary.opacity(0.48))
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.primary.opacity(0.28))
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 13) {
+                                categoryIcon(category)
+                                Text(category.title).font(.body).foregroundStyle(.primary)
+                                Spacer(minLength: 6)
+                                Text(categorySummary(category)).font(.footnote).foregroundStyle(.secondary)
+                                categoryChevron
+                            }
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 13) {
+                                    categoryIcon(category)
+                                    Text(category.title).font(.body).foregroundStyle(.primary)
+                                    Spacer()
+                                    categoryChevron
+                                }
+                                Text(categorySummary(category))
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.leading, 38)
+                            }
                         }
                         .padding(.horizontal, 15)
                         .padding(.vertical, 15)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    if index < HealthCategory.allCases.count - 1 {
-                        rowDivider.padding(.leading, 53)
-                    }
+                    if index < visibleCategories.count - 1 { rowDivider.padding(.leading, 53) }
                 }
             }
-            .healthPanel(cornerRadius: 20)
+            .healthPanel()
         }
     }
 
-    private var insight: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.indigo)
-                .frame(width: 30, height: 30)
-                .background(Circle().fill(.indigo.opacity(0.16)))
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Dein Wochenrückblick")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Text("Deine Schlafdauer liegt nah an deinem persönlichen Durchschnitt. Deine HRV blieb im gewohnten Bereich.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.primary.opacity(0.58))
-                    .lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
+    private var rowDivider: some View { Rectangle().fill(.primary.opacity(0.1)).frame(height: 0.6) }
+
+    private var visibleCategories: [HealthCategory] {
+        HealthCategory.allCases.filter { category in
+            if category == .reproductive && profileGender == "male" { return false }
+            if category == .vitals {
+                return HealthCatalogMetric.metrics(for: .vitals).contains {
+                    !(health.snapshot.catalogHistory[$0.id] ?? []).isEmpty
+                }
             }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .healthPanel(cornerRadius: 20)
-    }
-
-    private var rowDivider: some View {
-        Rectangle().fill(.primary.opacity(0.1)).frame(height: 0.6)
-    }
-
-    private var sleepAverage: String {
-        switch selectedRange {
-        case "Tag": "7,7"
-        case "Monat": "7,5"
-        case "6 Mon.": "7,4"
-        default: "7,6"
+            return true
         }
     }
 
-    private var heartAverage: String {
-        switch selectedRange {
-        case "Tag": "58"
-        case "Monat": "54"
-        case "6 Mon.": "55"
-        default: "56"
-        }
+    private func categoryIcon(_ category: HealthCategory) -> some View {
+        Image(systemName: category.symbol)
+            .font(.body.weight(.semibold))
+            .foregroundStyle(category.color)
+            .frame(width: 25)
     }
 
-    private var stepsAverage: String {
-        switch selectedRange {
-        case "Tag": "10.230"
-        case "Monat": "8.100"
-        case "6 Mon.": "7.950"
-        default: "8.420"
-        }
+    private var categoryChevron: some View {
+        Image(systemName: "chevron.right")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.tertiary)
     }
 
-    private func trend(for category: HealthCategory) -> [CGFloat] {
-        let offset: CGFloat = switch selectedRange {
-        case "Tag": 0.1
-        case "Monat": -0.04
-        case "6 Mon.": -0.08
-        default: 0
-        }
-        let values: [CGFloat] = switch category {
-        case .sleep: [0.53, 0.76, 0.65, 0.91, 0.68, 0.82, 0.72]
-        case .heart: [0.4, 0.55, 0.47, 0.71, 0.58, 0.8, 0.67]
-        case .activity: [0.54, 0.78, 0.64, 0.9, 0.72, 0.84, 0.62]
-        case .mindfulness: [0.35, 0.5, 0.68, 0.42, 0.75, 0.55, 0.82]
-        case .body: [0.65, 0.67, 0.66, 0.68, 0.67, 0.69, 0.68]
-        }
-        return values.map { min(max($0 + offset, 0.12), 0.96) }
+    private func sectionTitle(_ title: String) -> some View {
+        Text(SenseLanguage.text(title)).font(.title3.weight(.bold)).foregroundStyle(.primary)
     }
 
+    private func average(_ metric: HealthMetric) -> Double? {
+        let points = history(metric)
+        guard !points.isEmpty else { return nil }
+        return points.reduce(0) { $0 + $1.value } / Double(points.count)
+    }
 
-    private func sectionTitle(_ title: String, trailing: String?) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title)
-                .font(.system(size: 21, weight: .bold))
-                .foregroundStyle(.primary)
-            Spacer()
-            if let trailing {
-                Button(trailing) { }
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.indigo)
-            }
+    private func history(_ metric: HealthMetric) -> [HealthSamplePoint] {
+        let all = health.snapshot.history[metric] ?? []
+        let range = HealthDataRange(rawValue: selectedRange) ?? .week
+        let startDate = metric == .sleep ? range.sleepStartDate : range.startDate
+        return all.filter { $0.date >= startDate }
+    }
+
+    private func normalizedHistory(_ metric: HealthMetric) -> [CGFloat] {
+        history(metric).suffix(12).map { CGFloat($0.value) }
+    }
+
+    private func format(_ value: Double?) -> String {
+        guard let value else { return "–" }
+        return value.formatted(.number.locale(SenseLanguage.locale).precision(.fractionLength(0...1)))
+    }
+
+    private func metric(for category: HealthCategory) -> HealthMetric {
+        switch category {
+        case .sleep: .sleep
+        case .heart: .hrv
+        case .activity: .steps
+        case .mindfulness: .mindfulness
+        case .body: .bodyMass
+        default: .steps
         }
     }
 
     private func categorySummary(_ category: HealthCategory) -> String {
         switch category {
-        case .sleep: "\(sleepAverage) Std."
-        case .heart: "\(heartAverage) ms · 54 bpm"
-        case .activity: "\(stepsAverage) Schritte"
-        case .mindfulness: "18 Min."
-        case .body: "Heute erfasst"
+        case .sleep: return SenseLanguage.sleepDuration(average(.sleep))
+        case .heart: return "\(format(average(.hrv))) ms"
+        case .activity: return "\(format(average(.steps))) Schritte"
+        case .mindfulness: return "\(format(average(.mindfulness))) Min."
+        case .body: return "\(format(health.snapshot.bodyMassKilograms)) kg"
+        case .mobility, .nutrition, .respiratory, .hearing, .reproductive, .vitals, .other:
+            let latest = HealthCatalogMetric.metrics(for: category).compactMap { metric in
+                health.snapshot.catalogHistory[metric.id]?.last.map { (metric, $0) }
+            }.sorted { $0.1.date > $1.1.date }.first
+            guard let latest else { return "–" }
+            return "\(format(latest.1.value)) \(latest.0.unitLabel)"
         }
     }
 }
+
+struct HealthDataRangePicker: View {
+    @Binding var selection: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(HealthDataRange.allCases) { range in
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) { selection = range.rawValue }
+                } label: {
+                    Text(range.label)
+                        .font(.subheadline.weight(selection == range.rawValue ? .semibold : .medium))
+                        .foregroundStyle(selection == range.rawValue ? .primary : .secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background {
+                            if selection == range.rawValue {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(SensePalette.surface)
+                                    .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(SensePalette.edge, lineWidth: 1) }
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selection == range.rawValue ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(SensePalette.surface.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(SensePalette.edge, lineWidth: 1) }
+    }
+}
+
 
 private struct FavoriteDataRow: View {
     let category: HealthCategory
@@ -270,30 +318,27 @@ private struct FavoriteDataRow: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: category.symbol)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.body.weight(.semibold))
                 .foregroundStyle(category.color)
                 .frame(width: 22)
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(value)
-                        .font(.system(size: 20, weight: .semibold, design: .rounded))
+                        .font(.title3.weight(.semibold))
                         .monospacedDigit()
-                        .foregroundStyle(.primary)
-                    Text(unit)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.primary.opacity(0.55))
+                    Text(unit).font(.footnote).foregroundStyle(.secondary)
                 }
-                Text(detail)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.primary.opacity(0.42))
-                    .lineLimit(1)
+                Text(SenseLanguage.text(detail)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer(minLength: 4)
-            MiniTrend(values: chart, color: category.color)
-                .frame(width: 62, height: 30)
+            if !chart.isEmpty {
+                MiniTrend(values: chart, color: category.color).frame(width: 62, height: 30)
+            } else {
+                Image(systemName: "chart.xyaxis.line").foregroundStyle(.tertiary)
+            }
             Image(systemName: "chevron.right")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.primary.opacity(0.25))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 15)
         .padding(.vertical, 14)
@@ -304,21 +349,16 @@ private struct FavoriteDataRow: View {
 private struct MiniTrend: View {
     let values: [CGFloat]
     let color: Color
-
     var body: some View {
         Chart {
             ForEach(values.indices, id: \.self) { index in
-                LineMark(
-                    x: .value("Messpunkt", index),
-                    y: .value("Wert", Double(values[index]))
-                )
-                .interpolationMethod(.catmullRom)
-                .foregroundStyle(color)
+                LineMark(x: .value("Messpunkt", index), y: .value("Wert", Double(values[index])))
+                    .interpolationMethod(.catmullRom)
+                    .foregroundStyle(color)
             }
         }
         .chartXAxis(.hidden)
         .chartYAxis(.hidden)
-        .chartYScale(domain: 0...1)
         .accessibilityLabel("Messwertverlauf")
     }
 }

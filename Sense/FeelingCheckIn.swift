@@ -2,35 +2,44 @@ import SwiftUI
 
 struct FeelingCheckIn: View {
     @Binding var selectedFeeling: Int
+    @Binding var lastCheckInTimestamp: Double
+    @State private var draftFeeling = 2.0
+    @State private var now = Date.now
+
+    private let checkInInterval: TimeInterval = 60 * 60
 
     private let feelings: [FeelingOption] = [
-        FeelingOption(title: "Erschöpft", symbol: "moon.zzz.fill", detail: "Erholung darf heute Vorrang haben.", tint: .indigo),
-        FeelingOption(title: "Müde", symbol: "cloud.fill", detail: "Plane dir zwischendurch kleine Pausen ein.", tint: .cyan),
-        FeelingOption(title: "Neutral", symbol: "circle.lefthalf.filled", detail: "Nimm den Tag Schritt für Schritt.", tint: .secondary),
-        FeelingOption(title: "Okay", symbol: "sun.haze.fill", detail: "Du findest deinen eigenen Rhythmus.", tint: .orange),
-        FeelingOption(title: "Leicht", symbol: "sun.max.fill", detail: "Du fühlst dich heute energiegeladen.", tint: .yellow)
+        FeelingOption(title: "Erschöpft", symbol: "moon.zzz.fill", tint: .indigo),
+        FeelingOption(title: "Müde", symbol: "cloud.fill", tint: .cyan),
+        FeelingOption(title: "Neutral", symbol: "circle.lefthalf.filled", tint: .secondary),
+        FeelingOption(title: "Okay", symbol: "sun.haze.fill", tint: .orange),
+        FeelingOption(title: "Leicht", symbol: "sun.max.fill", tint: .yellow)
     ]
 
     private var currentFeeling: FeelingOption {
-        feelings[min(max(selectedFeeling, 0), feelings.count - 1)]
+        feelings[min(max(Int(draftFeeling.rounded()), 0), feelings.count - 1)]
     }
 
     private var sliderValue: Binding<Double> {
         Binding(
-            get: { Double(selectedFeeling) },
-            set: { selectedFeeling = Int($0.rounded()) }
+            get: { draftFeeling },
+            set: { draftFeeling = $0 }
         )
+    }
+
+    private var canCheckIn: Bool {
+        lastCheckInTimestamp == 0 || now.timeIntervalSince1970 >= lastCheckInTimestamp + checkInInterval
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Wie fühlst du dich?")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.headline)
                     .foregroundStyle(.primary)
                 Spacer()
-                Text("\(selectedFeeling + 1) von 5")
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                Text("\(Int(draftFeeling.rounded()) + 1) \(SenseLanguage.text("von")) 5")
+                    .font(.caption.weight(.medium).monospacedDigit())
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .contentTransition(.numericText())
@@ -38,7 +47,7 @@ struct FeelingCheckIn: View {
 
             HStack(spacing: 12) {
                 Image(systemName: currentFeeling.symbol)
-                    .font(.system(size: 21, weight: .medium))
+                    .font(.title3.weight(.medium))
                     .symbolEffect(.bounce, value: selectedFeeling)
                     .foregroundStyle(currentFeeling.tint)
                     .frame(width: 48, height: 48)
@@ -46,48 +55,58 @@ struct FeelingCheckIn: View {
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(currentFeeling.title)
-                        .font(.system(size: 20, weight: .semibold, design: .rounded))
+                    Text(SenseLanguage.text(currentFeeling.title))
+                        .font(.title3.weight(.semibold))
                         .foregroundStyle(.primary)
                         .contentTransition(.numericText())
-                    Text(currentFeeling.detail)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .contentTransition(.opacity)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.vertical, 2)
             .accessibilityElement(children: .combine)
 
-            Slider(
-                value: sliderValue,
-                in: 0...Double(feelings.count - 1),
-                step: 1,
-                label: { Text("Dein Gefühl") },
-                minimumValueLabel: {
-                    Image(systemName: "moon.zzz.fill")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                },
-                maximumValueLabel: {
-                    Image(systemName: "sun.max.fill")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+            TeslaSlider(label: SenseLanguage.text("Dein Gefühl"), value: sliderValue,
+                        range: 0...Double(feelings.count - 1), step: 1, tint: currentFeeling.tint) { isEditing in
+                    guard !isEditing, canCheckIn else { return }
+                    let newFeeling = Int(draftFeeling.rounded())
+                    selectedFeeling = newFeeling
+                    lastCheckInTimestamp = Date.now.timeIntervalSince1970
+                    now = .now
+            }
+            .disabled(!canCheckIn)
+            .accessibilityValue(SenseLanguage.text(currentFeeling.title))
+
+            if lastCheckInTimestamp > 0 {
+                let remaining = max(0, Int(ceil(lastCheckInTimestamp + checkInInterval - now.timeIntervalSince1970)))
+                let remainingMinutes = max(1, Int(ceil(Double(remaining) / 60)))
+                HStack(spacing: 5) {
+                    Image(systemName: canCheckIn ? "checkmark.circle" : "clock")
+                    Text(canCheckIn
+                         ? SenseLanguage.text("Check-in kann jetzt aktualisiert werden.")
+                         : "\(SenseLanguage.text("Erneut möglich in")) \(remainingMinutes) \(SenseLanguage.text("Min."))")
+                    Spacer()
                 }
-            )
-            .tint(currentFeeling.tint)
-            .accessibilityValue(currentFeeling.title)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .contentTransition(.numericText())
+            }
         }
         .healthCard()
-        .animation(.snappy(duration: 0.28), value: selectedFeeling)
+        .onAppear { draftFeeling = Double(selectedFeeling) }
+        .onChange(of: selectedFeeling) { _, newValue in draftFeeling = Double(newValue) }
+        .animation(.snappy(duration: 0.28), value: draftFeeling)
         .sensoryFeedback(.selection, trigger: selectedFeeling)
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                now = .now
+            }
+        }
     }
 }
 
 private struct FeelingOption {
     let title: String
     let symbol: String
-    let detail: String
     let tint: Color
 }
