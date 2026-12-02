@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UserNotifications
+import HealthKit
 
 final class SenseAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(
@@ -9,6 +10,10 @@ final class SenseAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         return true
+    }
+
+    func applicationShouldRequestHealthAuthorization(_ application: UIApplication) {
+        HKHealthStore().handleAuthorizationForExtension { _, _ in }
     }
 
     func userNotificationCenter(

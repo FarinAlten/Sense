@@ -6,15 +6,6 @@ enum NutritionEntryKind: String, Codable {
     case drink
 }
 
-enum MealMoment: String, CaseIterable, Identifiable, Codable {
-    case breakfast = "Frühstück"
-    case lunch = "Mittagessen"
-    case dinner = "Abendessen"
-    case snack = "Snack"
-    var id: String { rawValue }
-    var displayName: String { SenseLanguage.text(rawValue) }
-}
-
 enum DrinkKind: String, CaseIterable, Identifiable, Codable {
     case water = "Wasser"
     case tea = "Tee"
@@ -82,8 +73,32 @@ enum NutritionStore {
     }
 
     static func load() -> [NutritionEntry] {
-        guard let fileURL, let data = try? Data(contentsOf: fileURL) else { return [] }
-        return (try? JSONDecoder().decode([NutritionEntry].self, from: data)) ?? []
+        let savedEntries: [NutritionEntry]
+        if let fileURL, let data = try? Data(contentsOf: fileURL) {
+            savedEntries = (try? JSONDecoder().decode([NutritionEntry].self, from: data)) ?? []
+        } else {
+            savedEntries = []
+        }
+
+        var mergedEntries = savedEntries
+        let savedIDs = Set(savedEntries.map(\.id))
+        for widgetEntry in WidgetWaterInbox.load() where !savedIDs.contains(widgetEntry.id) {
+            var entry = NutritionEntry(
+                kind: .drink,
+                title: DrinkKind.water.rawValue,
+                detail: "",
+                amountMilliliters: widgetEntry.amountMilliliters,
+                date: widgetEntry.date
+            )
+            entry.id = widgetEntry.id
+            mergedEntries.append(entry)
+        }
+        WidgetWaterInbox.setTodayTotal(
+            mergedEntries
+                .filter { $0.kind == .drink && Calendar.current.isDateInToday($0.date) }
+                .reduce(0) { $0 + ($1.amountMilliliters ?? 0) }
+        )
+        return mergedEntries.sorted { $0.date > $1.date }
     }
 
     static func save(_ entries: [NutritionEntry]) {
@@ -92,6 +107,12 @@ enum NutritionStore {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(entries).write(to: fileURL, options: .atomic)
             try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: fileURL.path)
+            WidgetWaterInbox.setTodayTotal(
+                entries
+                    .filter { $0.kind == .drink && Calendar.current.isDateInToday($0.date) }
+                    .reduce(0) { $0 + ($1.amountMilliliters ?? 0) }
+            )
+            WidgetWaterInbox.remove(ids: Set(entries.map(\.id)))
         } catch { }
     }
 
@@ -143,23 +164,26 @@ enum NutritionStore {
 }
 
 struct FoodDiaryView: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(HealthAccessManager.self) private var health
     @AppStorage("healthy.dailyFluidGoalML") private var fluidGoalMilliliters = 2_000
     @State private var entries = NutritionStore.load()
     @State private var selectedDate = Date.now
-    @State private var isAddingMeal = false
     @State private var isAddingDrink = false
     @State private var isPickingDate = false
     @State private var isShowingSettings = false
+    @State private var healthSyncMessage: String?
 
     private var selectedDayEntries: [NutritionEntry] {
         let start = Calendar.current.startOfDay(for: selectedDate)
         let end = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
-        return entries.filter { $0.date >= start && $0.date < end }
+        return entries.filter { $0.kind == .drink && $0.date >= start && $0.date < end }
             .sorted { $0.date > $1.date }
     }
 
-    private var selectedDayDrinks: [NutritionEntry] { selectedDayEntries.filter { $0.kind == .drink } }
+    private var selectedDayDrinks: [NutritionEntry] { selectedDayEntries }
     private var fluidTotal: Int { selectedDayDrinks.reduce(0) { $0 + ($1.amountMilliliters ?? 0) } }
     private var activityAdjustment: Int {
         HydrationGoal.activityAdjustment(movingMinutes: HydrationGoal.movingMinutes(for: selectedDate, snapshot: health.snapshot))
@@ -173,9 +197,11 @@ struct FoodDiaryView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     HStack(spacing: 12) {
                         Button {
-                            selectedDate = Calendar.current.date(byAdding: .day, value: -1, to: selectedDate) ?? selectedDate
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                                selectedDate = Calendar.current.date(byAdding: .day, value: -1, to: selectedDate) ?? selectedDate
+                            }
                         } label: { Image(systemName: "chevron.left").frame(width: 42, height: 42) }
-                        .buttonStyle(.plain).background(SensePalette.surface, in: Circle())
+                        .buttonStyle(.sensePress).background(SensePalette.surface, in: Circle())
                         Button { isPickingDate = true } label: {
                             VStack(spacing: 3) {
                                 Text(Calendar.current.isDateInToday(selectedDate) ? SenseLanguage.text("HEUTE") : selectedDate.formatted(.dateTime.weekday(.wide).locale(SenseLanguage.locale)).uppercased())
@@ -184,90 +210,103 @@ struct FoodDiaryView: View {
                             }
                             .frame(maxWidth: .infinity).frame(height: 42)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.sensePress)
                         Button {
                             let next = Calendar.current.date(byAdding: .day, value: 1, to: selectedDate) ?? selectedDate
-                            if next <= .now { selectedDate = next }
+                            if next <= .now {
+                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { selectedDate = next }
+                            }
                         } label: { Image(systemName: "chevron.right").frame(width: 42, height: 42) }
-                        .buttonStyle(.plain).background(SensePalette.surface, in: Circle())
+                        .buttonStyle(.sensePress).background(SensePalette.surface, in: Circle())
                         .disabled(Calendar.current.isDateInToday(selectedDate))
                     }
+                    .sensoryFeedback(.selection, trigger: selectedDate)
 
-                    VStack(alignment: .leading, spacing: 17) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(fluidTotal.formatted(.number.locale(SenseLanguage.locale)))
-                                .font(.system(size: 46, weight: .regular)).monospacedDigit().contentTransition(.numericText())
-                            Text("ml").font(.title3).foregroundStyle(.secondary)
-                            Spacer()
-                            VStack(alignment: .trailing, spacing: 3) {
-                                Text("TAGESZIEL").font(.caption2.weight(.semibold)).tracking(1).foregroundStyle(.secondary)
-                                Text("\(effectiveFluidGoalMilliliters.formatted(.number.locale(SenseLanguage.locale))) ml")
-                                    .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                                if activityAdjustment > 0 {
-                                    Text("\(fluidGoalMilliliters.formatted(.number.locale(SenseLanguage.locale))) ml \(SenseLanguage.text("Basis")) + \(activityAdjustment.formatted(.number.locale(SenseLanguage.locale))) ml \(SenseLanguage.text("Aktivität"))")
-                                        .font(.caption2).foregroundStyle(.tertiary)
+                    VStack(alignment: .leading, spacing: 22) {
+                        VStack(alignment: .leading, spacing: 17) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(fluidTotal.formatted(.number.locale(SenseLanguage.locale)))
+                                    .font(.system(size: 46, weight: .regular))
+                                    .monospacedDigit()
+                                    .contentTransition(reduceMotion ? .identity : .numericText())
+                                Text("ml").font(.title3).foregroundStyle(.secondary)
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 3) {
+                                    Text("TAGESZIEL").font(.caption2.weight(.semibold)).tracking(1).foregroundStyle(.secondary)
+                                    Text("\(effectiveFluidGoalMilliliters.formatted(.number.locale(SenseLanguage.locale))) ml")
+                                        .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                                    if activityAdjustment > 0 {
+                                        Text("\(fluidGoalMilliliters.formatted(.number.locale(SenseLanguage.locale))) ml \(SenseLanguage.text("Basis")) + \(activityAdjustment.formatted(.number.locale(SenseLanguage.locale))) ml \(SenseLanguage.text("Aktivität"))")
+                                            .font(.caption2).foregroundStyle(.tertiary)
+                                    }
                                 }
                             }
-                        }
-                        TeslaProgressTrack(value: Double(fluidTotal), total: Double(effectiveFluidGoalMilliliters), tint: .cyan)
-                        HStack {
-                            Text(fluidTotal >= effectiveFluidGoalMilliliters ? SenseLanguage.text("Tagesziel erreicht") : "\(SenseLanguage.text("Noch")) \((effectiveFluidGoalMilliliters - fluidTotal).formatted(.number.locale(SenseLanguage.locale))) ml")
-                                .font(.subheadline).foregroundStyle(.secondary)
-                            Spacer()
-                            quickWaterButton(250)
-                            quickWaterButton(500)
-                        }
-                    }
-                    .healthCard()
-
-                    VStack(alignment: .leading, spacing: 11) {
-                        HStack {
-                            Text("Einträge").font(.title3.weight(.semibold))
-                            Spacer()
-                            Text("\(selectedDayEntries.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                        if selectedDayEntries.isEmpty {
-                            Text("Noch keine Einträge")
-                                .font(.subheadline).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(18)
-                                .healthPanel()
-                        } else {
-                            VStack(spacing: 0) {
-                                ForEach(Array(selectedDayEntries.enumerated()), id: \.element.id) { index, entry in
-                                    NutritionEntryRow(entry: entry)
-                                        .padding(.vertical, 10)
-                                        .contextMenu {
-                                            Button("Eintrag löschen", systemImage: "trash", role: .destructive) { delete(entry) }
-                                        }
-                                    if index < selectedDayEntries.count - 1 { Rectangle().fill(SensePalette.edge).frame(height: 1) }
-                                }
+                            TeslaProgressTrack(value: Double(fluidTotal), total: Double(effectiveFluidGoalMilliliters), tint: SensePalette.accent)
+                            HStack {
+                                Text(fluidTotal >= effectiveFluidGoalMilliliters ? SenseLanguage.text("Tagesziel erreicht") : "\(SenseLanguage.text("Noch")) \((effectiveFluidGoalMilliliters - fluidTotal).formatted(.number.locale(SenseLanguage.locale))) ml")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .contentTransition(reduceMotion ? .identity : .numericText())
+                                Spacer()
+                                quickWaterButton(250)
+                                quickWaterButton(500)
                             }
-                            .padding(.horizontal, 14).healthPanel()
                         }
-                    }
+                        .healthCard(cornerRadius: 18)
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: fluidTotal)
+                        .sensoryFeedback(.selection, trigger: fluidTotal)
+                        drinkEntriesCard
+                        }
                 }
-                .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 112)
-                .frame(maxWidth: 680).frame(maxWidth: .infinity)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: selectedDate)
+                .padding(.horizontal, 20).padding(.top, 18)
+                .padding(.bottom, horizontalSizeClass == .regular ? 24 : 112)
+                .frame(maxWidth: horizontalSizeClass == .regular ? 760 : 680).frame(maxWidth: .infinity)
             }
-            .background(SensePalette.background.ignoresSafeArea())
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
+            .background { TodayNatureBackdrop() }
             .settingsSheet(isPresented: $isShowingSettings)
-            .navigationTitle("Essen & Trinken")
+            .navigationTitle("Trinken")
+            #if os(iOS)
             .navigationBarTitleDisplayMode(.large)
+            #endif
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                            Button { isAddingMeal = true } label: { Image(systemName: "fork.knife") }
-                                .accessibilityLabel(SenseLanguage.text("Mahlzeit eintragen"))
-                            Button { isAddingDrink = true } label: { Image(systemName: "drop") }
-                                .accessibilityLabel(SenseLanguage.text("Getränk eintragen"))
+                ToolbarItemGroup(placement: .primaryAction) {
+                    NavigationLink {
+                        AppleHealthNutritionView()
+                    } label: { Image(systemName: "fork.knife") }
+                        .accessibilityLabel(SenseLanguage.text("Lebensmittel aus Apple Health"))
                     SettingsGlassButton(inToolbar: true) { isShowingSettings = true }
                 }
             }
-            .task { await health.refresh() }
-            .sheet(isPresented: $isAddingMeal) {
-                MealEntryForm(initialDate: selectedDate) { entry in add(entry) }
+            .task {
+                await health.refresh()
+                await health.refreshNutritionCatalog()
+                await health.refreshFoodEntries()
+                await syncWidgetWaterEntries()
+                await syncHealthWaterEntries(for: selectedDate)
+            }
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active else { return }
+                Task {
+                    await syncWidgetWaterEntries()
+                    await syncHealthWaterEntries(for: selectedDate)
+                }
+            }
+            .onChange(of: selectedDate) { _, date in
+                Task { await syncHealthWaterEntries(for: date) }
             }
             .sheet(isPresented: $isAddingDrink) {
                 DrinkEntryForm(initialDate: selectedDate) { entry in add(entry) }
+            }
+            .alert(SenseLanguage.text("Apple Health"), isPresented: Binding(
+                get: { healthSyncMessage != nil },
+                set: { if !$0 { healthSyncMessage = nil } }
+            )) {
+                Button(SenseLanguage.text("OK"), role: .cancel) { healthSyncMessage = nil }
+            } message: {
+                Text(healthSyncMessage ?? "")
             }
             .sheet(isPresented: $isPickingDate) {
                 NavigationStack {
@@ -282,13 +321,59 @@ struct FoodDiaryView: View {
                             .datePickerStyle(.graphical).tint(SensePalette.accent)
                         Spacer(minLength: 0)
                     }
-                    .padding(20).background(SensePalette.background.ignoresSafeArea())
+                    .padding(20).background { TodayNatureBackdrop() }
                     .settingsSheet(isPresented: $isShowingSettings)
+                    #if os(iOS)
                     .toolbar(.hidden, for: .navigationBar)
+                    #endif
                 }
                 .presentationDetents([.medium, .large])
             }
         }
+    }
+
+    private var drinkEntriesCard: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack {
+                Text("Wasser-Einträge").font(.title3.weight(.semibold))
+                Spacer()
+                Text("\(selectedDayEntries.count)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .contentTransition(reduceMotion ? .identity : .numericText())
+            }
+            if selectedDayEntries.isEmpty {
+                Text("Noch keine Einträge")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(18)
+                    .healthPanel()
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(selectedDayEntries.enumerated()), id: \.element.id) { index, entry in
+                        NutritionEntryRow(entry: entry)
+                            .padding(.vertical, 10)
+                            .contextMenu {
+                                Button("Eintrag löschen", systemImage: "trash", role: .destructive) { delete(entry) }
+                            }
+                            .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
+                        if index < selectedDayEntries.count - 1 {
+                            Rectangle().fill(SensePalette.edge).frame(height: 1)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .healthPanel()
+            }
+            Button { isAddingDrink = true } label: {
+                Label("Menge eintragen", systemImage: "plus")
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.sensePress)
+            .foregroundStyle(SensePalette.accent)
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.26), value: selectedDayEntries.count)
     }
 
     private func roundAction(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
@@ -298,7 +383,7 @@ struct FoodDiaryView: View {
                 .background(SensePalette.surface, in: Circle())
                 .overlay { Circle().strokeBorder(SensePalette.edge, lineWidth: 1) }
         }
-        .buttonStyle(.plain).foregroundStyle(.primary).accessibilityLabel(label)
+        .buttonStyle(.sensePress).foregroundStyle(.primary).accessibilityLabel(label)
     }
 
     private func quickWaterButton(_ amount: Int) -> some View {
@@ -307,12 +392,22 @@ struct FoodDiaryView: View {
                 .padding(.horizontal, 11).frame(height: 34)
                 .background(Color.cyan.opacity(0.10), in: Capsule())
         }
-        .buttonStyle(.plain).foregroundStyle(.cyan).accessibilityLabel("\(amount) Milliliter Wasser hinzufügen")
+        .buttonStyle(.sensePress).foregroundStyle(.cyan).accessibilityLabel("\(amount) Milliliter Wasser hinzufügen")
     }
 
     private func add(_ entry: NutritionEntry) {
-        entries.insert(entry, at: 0)
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.26)) {
+            entries.insert(entry, at: 0)
+        }
         NutritionStore.save(entries)
+        guard entry.kind == .drink, entry.title == DrinkKind.water.rawValue else { return }
+        Task {
+            do {
+                try await health.saveWaterEntry(entry)
+            } catch {
+                healthSyncMessage = SenseLanguage.text("Wasser wurde in Sense gespeichert, konnte aber nicht in Apple Health gesichert werden. Prüfe die Health-Berechtigung in den Einstellungen.")
+            }
+        }
     }
 
     private func addDrink(_ kind: DrinkKind, milliliters: Int) {
@@ -324,8 +419,64 @@ struct FoodDiaryView: View {
     }
 
     private func delete(_ entry: NutritionEntry) {
-        entries.removeAll { $0.id == entry.id }
+        guard entry.kind == .drink, entry.title == DrinkKind.water.rawValue else { return }
+        Task {
+            do {
+                try await health.deleteSenseWaterEntry(entry)
+                removeLocally(entry)
+            } catch {
+                healthSyncMessage = SenseLanguage.text("Der Wasser-Eintrag konnte nicht aus Apple Health gelöscht werden.")
+            }
+        }
+    }
+
+    private func removeLocally(_ entry: NutritionEntry) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
+            entries.removeAll { $0.id == entry.id }
+        }
+        WidgetWaterInbox.remove(ids: Set([entry.id]))
         NutritionStore.save(entries)
+    }
+
+    @MainActor
+    private func syncHealthWaterEntries(for date: Date) async {
+        do {
+            let healthEntries = try await health.senseWaterEntries(on: date)
+            guard !healthEntries.isEmpty else { return }
+            var combined = NutritionStore.load()
+            let ids = Set(healthEntries.map(\.id))
+            combined.removeAll { ids.contains($0.id) }
+            combined.append(contentsOf: healthEntries)
+            combined.sort { $0.date > $1.date }
+            entries = combined
+            NutritionStore.save(combined)
+        } catch {
+            // Health read access may be disabled; keep the local diary usable.
+        }
+    }
+
+    @MainActor
+    private func syncWidgetWaterEntries() async {
+        let widgetEntries = WidgetWaterInbox.load()
+        guard !widgetEntries.isEmpty else { return }
+
+        let updatedEntries = NutritionStore.load()
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
+            entries = updatedEntries
+        }
+        NutritionStore.save(updatedEntries)
+
+        for widgetEntry in widgetEntries {
+            var entry = NutritionEntry(
+                kind: .drink,
+                title: DrinkKind.water.rawValue,
+                detail: "",
+                amountMilliliters: widgetEntry.amountMilliliters,
+                date: widgetEntry.date
+            )
+            entry.id = widgetEntry.id
+            try? await health.saveWaterEntry(entry)
+        }
     }
 }
 
@@ -357,74 +508,47 @@ private struct NutritionEntryRow: View {
     }
 }
 
-private struct MealEntryForm: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var moment = MealMoment.lunch
-    @State private var food = ""
-    @State private var portion = ""
-    @State private var date: Date
-    @State private var isShowingSettings = false
-    let onSave: (NutritionEntry) -> Void
+private struct HealthFoodEntryRow: View {
+    let food: HealthFoodEntry
 
-    init(initialDate: Date, onSave: @escaping (NutritionEntry) -> Void) {
-        _date = State(initialValue: initialDate)
-        self.onSave = onSave
-    }
-
-    private var momentSelection: Binding<String> {
-        Binding(get: { moment.displayName }, set: { value in moment = MealMoment.allCases.first(where: { $0.displayName == value }) ?? .lunch })
+    private var nutritionSummary: String {
+        var values: [String] = []
+        if let energy = food.energyKilocalories {
+            values.append("\(energy.formatted(.number.precision(.fractionLength(0)).locale(SenseLanguage.locale))) kcal")
+        }
+        if let carbohydrates = food.carbohydratesGrams {
+            values.append("\(carbohydrates.formatted(.number.precision(.fractionLength(0...1)).locale(SenseLanguage.locale))) g \(SenseLanguage.text("Kohlenhydrate"))")
+        }
+        if let protein = food.proteinGrams {
+            values.append("\(protein.formatted(.number.precision(.fractionLength(0...1)).locale(SenseLanguage.locale))) g \(SenseLanguage.text("Eiweiß"))")
+        }
+        if let fat = food.fatGrams {
+            values.append("\(fat.formatted(.number.precision(.fractionLength(0...1)).locale(SenseLanguage.locale))) g \(SenseLanguage.text("Fett"))")
+        }
+        return values.joined(separator: " · ")
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                HStack {
-                    Text("Essen eintragen").font(.headline)
-                    Spacer()
-                    SettingsGlassButton { isShowingSettings = true }
-                    TeslaIconButton(symbol: "xmark", label: "Schließen") { dismiss() }
-                }
-                .padding(.horizontal, 20).padding(.vertical, 10)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("MAHLZEIT").font(.caption.weight(.semibold)).tracking(1.2).foregroundStyle(.secondary)
-                            TeslaSegmentControl(options: MealMoment.allCases.map(\.displayName), selection: momentSelection)
-                        }
-                        .padding(16).healthPanel()
-                        VStack(alignment: .leading, spacing: 12) {
-                            TextField("Was hast du gegessen?", text: $food)
-                                .textFieldStyle(.plain).padding(13).background(SensePalette.background, in: RoundedRectangle(cornerRadius: 10))
-                            TextField("Portion (optional)", text: $portion)
-                                .textFieldStyle(.plain).padding(13).background(SensePalette.background, in: RoundedRectangle(cornerRadius: 10))
-                            DatePicker("Zeitpunkt", selection: $date, in: ...Date.now, displayedComponents: [.date, .hourAndMinute])
-                        }
-                        .padding(16).healthPanel()
-                    }
-                    .padding(20).frame(maxWidth: 680).frame(maxWidth: .infinity)
-                }
-                HStack(spacing: 12) {
-                    Button("Abbrechen") { dismiss() }.buttonStyle(.teslaSecondary)
-                    Button("Sichern") {
-                        onSave(NutritionEntry(kind: .meal, title: food.trimmingCharacters(in: .whitespacesAndNewlines),
-                                              detail: [moment.rawValue, portion.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }.joined(separator: " · "),
-                                              amountMilliliters: nil, date: date))
-                        dismiss()
-                    }
-                    .buttonStyle(.teslaPrimary).disabled(food.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                .padding(16)
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "fork.knife")
+                .foregroundStyle(SensePalette.accent)
+                .frame(width: 24)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(food.name).font(.body.weight(.medium))
+                Text(nutritionSummary.isEmpty ? SenseLanguage.time(food.date) : "\(SenseLanguage.time(food.date)) · \(nutritionSummary)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .background(SensePalette.background.ignoresSafeArea())
-            .settingsSheet(isPresented: $isShowingSettings)
-            .toolbar(.hidden, for: .navigationBar)
+            Spacer(minLength: 0)
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
 private struct DrinkEntryForm: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var kind = DrinkKind.water
     @State private var milliliters = 250
     @State private var date: Date
     @State private var isShowingSettings = false
@@ -435,15 +559,11 @@ private struct DrinkEntryForm: View {
         self.onSave = onSave
     }
 
-    private var kindSelection: Binding<String> {
-        Binding(get: { kind.shortName }, set: { value in kind = DrinkKind.allCases.first(where: { $0.shortName == value }) ?? .water })
-    }
-
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 HStack {
-                    Text("Trinken eintragen").font(.headline)
+                    Text("Wasser eintragen").font(.headline)
                     Spacer()
                     SettingsGlassButton { isShowingSettings = true }
                     TeslaIconButton(symbol: "xmark", label: "Schließen") { dismiss() }
@@ -451,12 +571,6 @@ private struct DrinkEntryForm: View {
                 .padding(.horizontal, 20).padding(.vertical, 10)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("GETRÄNK").font(.caption.weight(.semibold)).tracking(1.2).foregroundStyle(.secondary)
-                            TeslaSegmentControl(options: DrinkKind.allCases.map(\.shortName), selection: kindSelection)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(16).healthPanel()
                         VStack(spacing: 12) {
                             TeslaAdjuster(title: "Menge", value: $milliliters, range: 50...2_000, step: 50) { "\($0) ml" }
                             Rectangle().fill(SensePalette.edge).frame(height: 1)
@@ -469,16 +583,18 @@ private struct DrinkEntryForm: View {
                 HStack(spacing: 12) {
                     Button("Abbrechen") { dismiss() }.buttonStyle(.teslaSecondary)
                     Button("Sichern") {
-                        onSave(NutritionEntry(kind: .drink, title: kind.rawValue, detail: "", amountMilliliters: milliliters, date: date))
+                        onSave(NutritionEntry(kind: .drink, title: DrinkKind.water.rawValue, detail: "", amountMilliliters: milliliters, date: date))
                         dismiss()
                     }
                     .buttonStyle(.teslaPrimary)
                 }
                 .padding(16)
             }
-            .background(SensePalette.background.ignoresSafeArea())
+            .background { TodayNatureBackdrop() }
             .settingsSheet(isPresented: $isShowingSettings)
-            .toolbar(.hidden, for: .navigationBar)
+                    #if os(iOS)
+                    .toolbar(.hidden, for: .navigationBar)
+                    #endif
         }
     }
 }

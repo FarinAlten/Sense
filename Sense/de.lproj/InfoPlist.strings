@@ -1,1 +1,2 @@
 "NSAlarmKitUsageDescription" = "Sense stellt den von dir bestätigten Schlafplan als Wecker und klingelt zur geplanten Aufstehzeit.";
+"NSHealthUpdateUsageDescription" = "Sense speichert Wasser, das du über das Sperrbildschirm-Widget einträgst, in Apple Health.";

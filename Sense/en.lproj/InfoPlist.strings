@@ -1,1 +1,2 @@
 "NSAlarmKitUsageDescription" = "Sense sets the sleep plan you approve as alarms and rings at your planned wake time.";
+"NSHealthUpdateUsageDescription" = "Sense saves water logged from the Lock Screen widget to Apple Health.";

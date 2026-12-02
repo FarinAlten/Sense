@@ -5,6 +5,8 @@ import SwiftUI
 struct DailyRecommendation: View {
     @Environment(HealthAccessManager.self) private var health
     @Environment(CalendarAccessManager.self) private var calendar
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage("healthy.senseAIEnabled") private var senseAIEnabled = true
     @AppStorage(SenseLanguage.preferenceKey) private var appLanguage = "system"
     @AppStorage("healthy.calendarContextEnabled") private var calendarContextEnabled = false
@@ -20,11 +22,13 @@ struct DailyRecommendation: View {
     @State private var usesSenseAI = false
     @State private var hasAppeared = false
     @State private var summaryIsVisible = false
+    @State private var isShowingChat = false
     @State private var generationTask: Task<Void, Never>?
     @State private var generationVersion = 0
 
-    private let accent = SensePalette.accent
-    private let feelingTitles = ["Erschöpft", "Müde", "Neutral", "Okay", "Leicht"]
+    private var accent: Color { SensePalette.accent }
+    private let feelingTitles = ["Erschöpft", "Müde", "Neutral", "Okay", "Sehr gut"]
+    private var visualAccent: Color { accent }
 
     private var feelingTitle: String { SenseLanguage.text(feelingTitles[min(max(selectedFeeling, 0), feelingTitles.count - 1)]) }
     private var effectiveFluidGoalMilliliters: Int {
@@ -33,44 +37,21 @@ struct DailyRecommendation: View {
     }
 
     var body: some View {
-        NavigationLink {
-            HealthChatView(initialFeeling: feelingTitle)
-        } label: {
-          VStack(alignment: .leading, spacing: 15) {
-            HStack(spacing: 10) {
-                Image(systemName: "sparkles")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(accent)
-                    .frame(width: 34, height: 34)
-                    .background(accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .contentTransition(.symbolEffect(.replace))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Tagesübersicht")
-                        .font(.headline)
-                }
-                Spacer(minLength: 4)
-                if isGenerating { ProgressView().controlSize(.small).tint(accent) }
-                else {
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
+        Button { isShowingChat = true } label: {
+            if colorScheme == .light {
+                summaryContent.senseGlassCard(cornerRadius: 20)
+            } else {
+                summaryContent.healthCard()
             }
-
-            if isGenerating { generationStatus.transition(.opacity) }
-
-            Text(isGenerating ? "Dein Tag wird eingeordnet …" : summary)
-                .font(.body)
-                .foregroundStyle(.primary)
-                .lineSpacing(4)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .opacity(isGenerating || summaryIsVisible ? 1 : 0)
-
-          }
-          .healthCard()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.sensePress)
+        .sheet(isPresented: $isShowingChat) {
+            HealthChatView(initialFeeling: feelingTitle)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(.clear)
+        }
         .task(id: isActive) {
             guard isActive else { return }
             await health.refresh()
@@ -94,13 +75,45 @@ struct DailyRecommendation: View {
         .onChange(of: senseAIEnabled) { _, _ in if hasAppeared { launchGeneration() } }
         .onChange(of: appLanguage) { _, _ in if hasAppeared { launchGeneration() } }
         .onDisappear { generationTask?.cancel() }
-        .animation(.spring(response: 0.55, dampingFraction: 0.86), value: isGenerating)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.32), value: isGenerating)
+    }
+
+    private var summaryContent: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            HStack(spacing: 10) {
+                Image(systemName: colorScheme == .light ? "leaf.fill" : "sparkles")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(visualAccent)
+                    .frame(width: 34, height: 34)
+                    .background(colorScheme == .light ? Color.white.opacity(0.38) : accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .contentTransition(.symbolEffect(.replace))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Tagesübersicht")
+                        .font(.headline)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+
+            if isGenerating { generationStatus.transition(.opacity) }
+
+            Text(isGenerating ? "Dein Tag wird eingeordnet …" : summary)
+                .font(.body)
+                .foregroundStyle(.primary)
+                .lineSpacing(4)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(isGenerating || summaryIsVisible ? 1 : 0)
+
+        }
     }
 
     private var generationStatus: some View {
         ProgressView()
             .controlSize(.small)
-            .tint(accent)
+            .tint(visualAccent)
             .accessibilityLabel("Sense AI erstellt eine Zusammenfassung")
     }
 
@@ -132,7 +145,7 @@ struct DailyRecommendation: View {
     }
 
     private func generateSummary(version: Int) async {
-        withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { isGenerating = true }
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) { isGenerating = true }
         let facts = healthFacts()
         let generated: String
 
@@ -166,13 +179,13 @@ struct DailyRecommendation: View {
         summary = text
         summaryGeneratedAt = generatedAt
         usesSenseAI = usesAI
-        withAnimation(.spring(response: 0.55, dampingFraction: 0.84)) { isGenerating = false }
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.32)) { isGenerating = false }
         guard animateText else {
             summaryIsVisible = true
             return
         }
         guard !Task.isCancelled else { return }
-        withAnimation(.easeOut(duration: 0.35)) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
             summaryIsVisible = true
         }
     }
@@ -297,6 +310,22 @@ struct DailyRecommendation: View {
         }
         return "Du fühlst dich heute \(feelingTitle.lowercased()). Heute erfasst: \(highlights.joined(separator: " · "))."
     }
+}
+
+#Preview("Tagesübersicht · Hell") {
+    DailyRecommendation(selectedFeeling: 2, isActive: false)
+        .padding()
+        .environment(HealthAccessManager.shared)
+        .environment(CalendarAccessManager.shared)
+        .preferredColorScheme(.light)
+}
+
+#Preview("Tagesübersicht · Dunkel") {
+    DailyRecommendation(selectedFeeling: 2, isActive: false)
+        .padding()
+        .environment(HealthAccessManager.shared)
+        .environment(CalendarAccessManager.shared)
+        .preferredColorScheme(.dark)
 }
 
 @MainActor

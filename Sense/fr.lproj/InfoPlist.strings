@@ -1,1 +1,2 @@
 "NSAlarmKitUsageDescription" = "Sense règle les alarmes selon le programme de sommeil que vous confirmez et sonne à l’heure de réveil prévue.";
+"NSHealthUpdateUsageDescription" = "Sense enregistre dans Apple Santé l’eau ajoutée depuis le widget de l’écran verrouillé.";

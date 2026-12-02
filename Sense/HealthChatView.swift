@@ -7,6 +7,8 @@ private struct HealthChatMessage: Identifiable {
     let id = UUID()
     let role: Role
     let text: String
+    var contextDetails: [String] = []
+    var contextSummary: String?
 }
 
 @MainActor
@@ -16,6 +18,8 @@ private final class HealthChatModel {
         HealthChatMessage(role: .assistant, text: "Frag mich zu Schlaf, Bewegung, Training, Essen oder Trinken. Ich nutze deine verfügbaren Apple-Health-Daten und deine Einträge.")
     ]
     private(set) var isSending = false
+    private(set) var isLoadingContext = false
+    private(set) var activeContextDetails: [String] = []
     private(set) var unavailableMessage: String?
     private var session: LanguageModelSession?
     private var sessionLanguageCode: String?
@@ -45,6 +49,17 @@ private final class HealthChatModel {
         guard !question.isEmpty, !isSending, unavailableMessage == nil else { return }
 
         messages.append(HealthChatMessage(role: .user, text: question))
+        isLoadingContext = true
+        await Task.yield()
+        let context = Self.healthContext(health, feeling: feeling, question: question)
+        let timeContext = Self.timeContext(at: .now)
+        let details = Self.contextDetails(health, feeling: feeling, nutrition: nutritionContext,
+                                         calendar: calendarContext, question: question)
+        activeContextDetails = details
+        let nutrition = Self.questionNeedsNutrition(question) ? nutritionContext : ""
+        let calendarFacts = Self.questionNeedsCalendar(question) ? calendarContext : ""
+        let prompt = "Aktueller Zeitpunkt und Tagesphase: \(timeContext)\nGesundheitskontext:\n\(context)\n\(nutrition)\n\(calendarFacts)\n\nFrage der Person:\n\(question)\n\nBeantworte die Frage anhand des Kontexts. Nutze Termine nur zur praktischen Tages- und Schlafplanung. Sage ausdrücklich, wenn die Daten keine sichere Aussage erlauben."
+        isLoadingContext = false
         isSending = true
         defer { isSending = false }
 
@@ -55,18 +70,18 @@ private final class HealthChatModel {
                 sessionLanguageCode = SenseLanguage.selectedCode
             }
 
-            let context = Self.healthContext(health, feeling: feeling)
-            let timeContext = Self.timeContext(at: .now)
-            let prompt = "Aktueller Zeitpunkt und Tagesphase: \(timeContext)\nGesundheits- und Trainingskontext:\n\(context)\n\(nutritionContext)\n\(calendarContext)\n\nFrage der Person:\n\(question)\n\nBeantworte die Frage anhand des Kontexts. Nutze Termine nur zur praktischen Tages- und Schlafplanung. Sage ausdrücklich, wenn die Daten keine sichere Aussage erlauben."
             let response = try await session?.respond(to: prompt)
             let answer = response?.content.trimmingCharacters(in: .whitespacesAndNewlines)
             if let answer, !answer.isEmpty {
-                messages.append(HealthChatMessage(role: .assistant, text: answer))
+                messages.append(HealthChatMessage(role: .assistant, text: answer, contextDetails: details,
+                                                  contextSummary: SenseLanguage.text("Greift auf Gesundheitsdaten zu")))
             } else {
-                messages.append(HealthChatMessage(role: .assistant, text: SenseLanguage.text("Dazu kann ich mit den verfügbaren Daten gerade nichts Verlässliches sagen.")))
+                messages.append(HealthChatMessage(role: .assistant, text: SenseLanguage.text("Dazu kann ich mit den verfügbaren Daten gerade nichts Verlässliches sagen."), contextDetails: details,
+                                                  contextSummary: SenseLanguage.text("Greift auf Gesundheitsdaten zu")))
             }
         } catch {
-            messages.append(HealthChatMessage(role: .assistant, text: SenseLanguage.text("Ich konnte gerade keine Antwort erstellen. Bitte versuche es noch einmal.")))
+            messages.append(HealthChatMessage(role: .assistant, text: SenseLanguage.text("Ich konnte gerade keine Antwort erstellen. Bitte versuche es noch einmal."), contextDetails: details,
+                                              contextSummary: SenseLanguage.text("Greift auf Gesundheitsdaten zu")))
         }
     }
 
@@ -76,59 +91,138 @@ private final class HealthChatModel {
         messages = [HealthChatMessage(role: .assistant, text: welcomeMessage)]
     }
 
-    private static func healthContext(_ health: HealthSnapshot, feeling: String) -> String {
-        var lines = ["Check-in heute: \(feeling)"]
-        let core: [(String, Double?, String)] = [
-            ("Schlaf letzte Nacht", health.sleepHours, "Std."),
-            ("Herzfrequenzvariabilität", health.hrvMilliseconds, "ms"),
-            ("Ruhepuls", health.restingHeartRate, "bpm"),
-            ("Letzte Herzfrequenz", health.heartRate, "bpm"),
-            ("Gehpuls", health.walkingHeartRate, "bpm"),
-            ("Blutsauerstoff", health.oxygenSaturation, "%"),
-            ("Schritte heute", health.steps, "Schritte"),
-            ("Geh- und Laufstrecke heute", health.walkingDistanceMeters.map { $0 / 1000 }, "km"),
-            ("Aktive Energie heute", health.activeEnergyKilocalories, "kcal"),
-            ("Trainingszeit heute", health.exerciseMinutes, "Min."),
-            ("Stehzeit heute", health.standHours, "Std."),
-            ("Treppen heute", health.flights, "Stockwerke"),
-            ("Achtsamkeit heute", health.mindfulMinutes, "Min."),
-            ("Körpergewicht letzte Messung", health.bodyMassKilograms, "kg"),
-            ("Körperfett letzte Messung", health.bodyFatPercentage, "%"),
-            ("Körpergröße", health.heightMeters.map { $0 * 100 }, "cm")
-        ]
+    func clearConversation() {
+        session = nil
+        sessionLanguageCode = nil
+        messages = []
+        activeContextDetails = []
+    }
+
+    static func historyMetrics(for question: String) -> Set<HealthMetric> {
+        guard questionNeedsTrend(question) else { return [] }
+        let selected = topics(for: question)
+        var metrics = Set<HealthMetric>()
+        if selected.contains(.sleep) { metrics.insert(.sleep) }
+        if selected.contains(.activity) { metrics.formUnion([.steps, .walkingDistance, .activeEnergy, .exercise, .stand, .flights]) }
+        if selected.contains(.heart) { metrics.formUnion([.hrv, .restingHeartRate, .heartRate, .walkingHeartRate, .oxygenSaturation]) }
+        return metrics
+    }
+
+    private static func contextDetails(_ health: HealthSnapshot, feeling: String, nutrition: String,
+                                       calendar: String, question: String) -> [String] {
+        let topics = topics(for: question)
+        var details: [String] = []
+        let needsSleepHistory = Self.questionNeedsTrend(question)
+        if topics.contains(.sleep) {
+            if health.sleepHours != nil { details.append("Schlafdauer der letzten Nacht") }
+            if needsSleepHistory && !(health.history[.sleep] ?? []).isEmpty { details.append("Schlafverlauf der letzten 7 Tage") }
+            if topics.contains(.recovery) && health.hrvMilliseconds != nil { details.append("HRV als Erholungswert") }
+            if topics.contains(.recovery) && health.restingHeartRate != nil { details.append("Ruhepuls als Erholungswert") }
+        }
+        if topics.contains(.activity) {
+            if health.steps != nil { details.append("Schritte heute") }
+            if health.walkingDistanceMeters != nil { details.append("Geh- und Laufstrecke heute") }
+            if health.activeEnergyKilocalories != nil { details.append("Aktive Energie heute") }
+            if health.exerciseMinutes != nil { details.append("Bewegungsminuten heute") }
+            if health.standHours != nil { details.append("Stehzeit heute") }
+            if health.flights != nil { details.append("Treppen heute") }
+            if Self.questionNeedsTrend(question), !(health.history[.steps] ?? []).isEmpty {
+                details.append("Schrittverlauf der letzten 7 Tage")
+            }
+        }
+        if topics.contains(.workouts), !health.workouts.isEmpty { details.append("Trainingseinträge der letzten 14 Tage") }
+        if topics.contains(.heart) {
+            if health.hrvMilliseconds != nil { details.append("HRV") }
+            if health.restingHeartRate != nil { details.append("Ruhepuls") }
+            if health.heartRate != nil { details.append("Herzfrequenz") }
+            if health.walkingHeartRate != nil { details.append("Gehpuls") }
+            if health.oxygenSaturation != nil { details.append("Blutsauerstoff") }
+        }
+        if topics.contains(.nutrition) {
+            if nutrition.contains("Notierte Getränke:") || nutrition.contains("Heute keine Getränke") {
+                details.append("Manuell protokollierte Getränke und Tagesziel")
+            }
+            if nutrition.contains("Notierte Mahlzeiten:") || nutrition.contains("Heute keine Mahlzeiten") {
+                details.append("Notierte Mahlzeiten (gegebenenfalls unvollständig)")
+            }
+        }
+        if Self.questionNeedsCalendar(question), !calendar.isEmpty { details.append("Anstehende Kalendertermine und Schlafplanung") }
+        if topics.contains(.feeling) { details.append("Dein Check-in: \(feeling)") }
+        return details.isEmpty ? ["Keine passenden freigegebenen Messwerte verfügbar"] : details
+    }
+
+    private enum Topic: Hashable { case sleep, activity, workouts, heart, recovery, nutrition, calendar, feeling }
+
+    private static func topics(for question: String) -> Set<Topic> {
+        let q = question.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: SenseLanguage.locale)
+        var result = Set<Topic>()
+        if ["schlaf", "geschlafen", "schlafen", "bett", "nacht", "muede", "mude", "sleep", "slept", "sleeping", "bedtime", "nuit", "sommeil", "dormi", "sueno", "dormir", "descanso"].contains(where: q.contains) { result.insert(.sleep) }
+        if ["erholt", "erholung", "regeneration", "hrv", "ruhepuls", "recovery", "resting heart", "recuperation", "recuperacion"].contains(where: q.contains) { result.insert(.recovery); result.insert(.sleep) }
+        if ["schritt", "beweg", "aktiv", "spazier", "gegangen", "strecke", "energie", "stehen", "step", "walk", "activity", "move", "paso", "caminar", "actividad", "marche", "activite"].contains(where: q.contains) { result.insert(.activity) }
+        if ["training", "workout", "sport", "laufen", "schwimm", "gym", "uebung", "ubung", "exercise", "run", "swim", "entrenamiento", "ejercicio", "course", "natation"].contains(where: q.contains) { result.insert(.workouts); result.insert(.activity) }
+        if ["puls", "herz", "hrv", "blutdruck", "sauerstoff", "vital", "heart", "pulse", "blood pressure", "corazon", "pulso", "coeur", "pouls"].contains(where: q.contains) { result.insert(.heart) }
+        if ["essen", "gegessen", "mahlzeit", "kalorie", "naehr", "nahr", "trink", "wasser", "getraenk", "getrank", "food", "ate", "meal", "nutrition", "drink", "water", "comida", "alimento", "beber", "agua", "manger", "repas", "boire", "eau"].contains(where: q.contains) { result.insert(.nutrition) }
+        if ["termin", "kalender", "meeting", "morgen", "aufstehen", "wecker", "bettzeit", "calendar", "appointment", "tomorrow", "agenda", "cita", "calendario", "demain", "rendez-vous", "agenda"].contains(where: q.contains) { result.insert(.calendar) }
+        if ["gefuehl", "fuehle", "fuehl", "stimmung", "check-in", "checkin", "feel", "mood", "sentir", "sentimiento", "ressenti", "humeur"].contains(where: q.contains) { result.insert(.feeling) }
+        if result.isEmpty { result.formUnion([.sleep, .activity, .workouts, .heart, .feeling]) }
+        return result
+    }
+
+    private static func questionNeedsNutrition(_ question: String) -> Bool { topics(for: question).contains(.nutrition) }
+    private static func questionNeedsCalendar(_ question: String) -> Bool {
+        let q = question.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: SenseLanguage.locale)
+        return ["termin", "kalender", "meeting", "morgen", "aufstehen", "wecker", "bettzeit", "ins bett", "schlafplan", "schlafen gehen", "calendar", "appointment", "tomorrow", "wake up", "bedtime", "demain", "agenda", "cita", "calendario"]
+            .contains(where: q.contains)
+    }
+    private static func questionNeedsTrend(_ question: String) -> Bool {
+        let q = question.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: SenseLanguage.locale)
+        return ["trend", "verlauf", "vergleich", "woche", "zuletzt", "entwicklung", "durchschnitt"].contains(where: q.contains)
+    }
+
+    private static func healthContext(_ health: HealthSnapshot, feeling: String, question: String) -> String {
+        let selected = topics(for: question)
+        var lines: [String] = []
+        if selected.contains(.feeling) { lines.append("Check-in heute: \(feeling)") }
+        var core: [(String, Double?, String)] = []
+        if selected.contains(.sleep) {
+            core += [("Schlaf letzte Nacht", health.sleepHours, "Std.")]
+            if selected.contains(.recovery) {
+                core += [("Herzfrequenzvariabilität", health.hrvMilliseconds, "ms"), ("Ruhepuls", health.restingHeartRate, "bpm")]
+            }
+        }
+        if selected.contains(.heart) {
+            core += [("Ruhepuls", health.restingHeartRate, "bpm"), ("Letzte Herzfrequenz", health.heartRate, "bpm"),
+                     ("Gehpuls", health.walkingHeartRate, "bpm"), ("Blutsauerstoff", health.oxygenSaturation, "%"),
+                     ("Herzfrequenzvariabilität", health.hrvMilliseconds, "ms")]
+        }
+        if selected.contains(.activity) {
+            core += [("Schritte heute", health.steps, "Schritte"), ("Geh- und Laufstrecke heute", health.walkingDistanceMeters.map { $0 / 1000 }, "km"),
+                     ("Aktive Energie heute", health.activeEnergyKilocalories, "kcal"), ("Trainingszeit heute", health.exerciseMinutes, "Min."),
+                     ("Stehzeit heute", health.standHours, "Std."), ("Treppen heute", health.flights, "Stockwerke")]
+        }
         lines += core.compactMap { name, value, unit in
             guard let value else { return nil }
-            if name == "Schlaf letzte Nacht" {
-                return "\(name): \(SenseLanguage.sleepDuration(value))"
+            return name == "Schlaf letzte Nacht" ? "\(name): \(SenseLanguage.sleepDuration(value))" : "\(name): \(format(value)) \(unit)"
+        }
+        if selected.contains(.sleep) || selected.contains(.activity) || selected.contains(.heart) {
+            let relevant: [HealthMetric] = (selected.contains(.sleep) && questionNeedsTrend(question) ? [.sleep] : []) +
+                (selected.contains(.activity) && questionNeedsTrend(question) ? [.steps, .walkingDistance, .activeEnergy, .exercise, .stand, .flights] : []) +
+                (selected.contains(.heart) && questionNeedsTrend(question) ? [.hrv, .restingHeartRate, .heartRate, .walkingHeartRate, .oxygenSaturation] : [])
+            for metric in relevant {
+                let points = (health.history[metric] ?? []).suffix(7)
+                guard !points.isEmpty else { continue }
+                let values = points.map { "\($0.date.formatted(.dateTime.day().month(.abbreviated).locale(SenseLanguage.locale))) \(format($0.value))" }
+                lines.append("Verlauf \(metricName(metric)): \(values.joined(separator: ", "))")
             }
-            return "\(name): \(format(value)) \(unit)"
         }
-
-        let historyMetrics = HealthMetric.allCases
-        for metric in historyMetrics {
-            let points = (health.history[metric] ?? []).suffix(7)
-            guard !points.isEmpty else { continue }
-            let values = points.map { "\($0.date.formatted(.dateTime.day().month(.abbreviated).locale(SenseLanguage.locale))) \(format($0.value))" }
-            lines.append("Verlauf \(metricName(metric)): \(values.joined(separator: ", "))")
+        if selected.contains(.workouts) {
+            let since = Calendar.current.date(byAdding: .day, value: -14, to: .now) ?? .distantPast
+            let workouts = health.workouts.filter { $0.startDate >= since }.prefix(15).map { workout in
+                "\(workout.startDate.formatted(.dateTime.day().month(.abbreviated).locale(SenseLanguage.locale))) · \(workout.name), \(format(workout.durationMinutes)) Min."
+            }
+            if !workouts.isEmpty { lines.append("Trainingseinträge der letzten 14 Tage: \(workouts.joined(separator: "; "))") }
         }
-
-        let catalog = HealthCatalogMetric.all.compactMap { metric -> String? in
-            let recent = (health.catalogHistory[metric.id] ?? []).suffix(7)
-            guard !recent.isEmpty else { return nil }
-            let values = recent.map { "\($0.date.formatted(.dateTime.day().month(.abbreviated).locale(SenseLanguage.locale))) \(format($0.value))" }
-            return "\(metric.name) (\(metric.unitLabel)): \(values.joined(separator: ", "))"
-        }
-        lines += catalog
-
-        let recentDate = Calendar.current.date(byAdding: .day, value: -14, to: .now) ?? .distantPast
-        let workouts = health.workouts.filter { $0.startDate >= recentDate }.prefix(15).map { workout in
-            var detail = "\(workout.startDate.formatted(.dateTime.day().month(.abbreviated).locale(SenseLanguage.locale))) · \(workout.name), \(format(workout.durationMinutes)) \(SenseLanguage.text("Min."))"
-            if let distance = workout.distanceMeters { detail += ", \(format(distance / 1000)) km" }
-            if let energy = workout.energyKilocalories { detail += ", \(format(energy)) kcal" }
-            return detail
-        }
-        if !workouts.isEmpty { lines.append("Trainingseinträge der letzten 14 Tage: \(workouts.joined(separator: "; "))") }
-        if lines.count == 1 { lines.append("Es liegen aktuell keine freigegebenen Messwerte aus Apple Health vor.") }
+        if lines.isEmpty { lines.append("Für dieses Thema sind aktuell keine freigegebenen Messwerte verfügbar.") }
         return lines.joined(separator: "\n")
     }
 
@@ -177,7 +271,7 @@ private final class HealthChatModel {
 
 struct HealthChatView: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(AppNavigationState.self) private var navigationState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(HealthAccessManager.self) private var health
     @Environment(CalendarAccessManager.self) private var calendar
     @AppStorage("healthy.senseAIEnabled") private var senseAIEnabled = true
@@ -189,7 +283,6 @@ struct HealthChatView: View {
     @State private var draft = ""
     @State private var isPreparingContext = true
     @State private var isShowingSettings = false
-    @State private var tabBarVisibilityID = UUID()
     @FocusState private var isInputFocused: Bool
 
     let initialFeeling: String
@@ -202,29 +295,50 @@ struct HealthChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                TeslaIconButton(symbol: "chevron.left", label: "Zurück") { dismiss() }
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 16, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.sensePress)
+                .foregroundStyle(SensePalette.accent)
+                .glassEffect(.regular.interactive(true), in: Circle())
+                .accessibilityLabel(SenseLanguage.text("Zurück"))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Sense AI").font(.headline)
-                    Text("Gesundheit im Gespräch")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
                 Spacer()
-                TeslaIconButton(symbol: "square.and.pencil", label: "Neuen Chat beginnen") { conversation.startNewConversation() }
                 SettingsGlassButton { isShowingSettings = true }
             }
             .padding(.horizontal, 18).padding(.vertical, 10)
-            Rectangle().fill(SensePalette.edge).frame(height: 1)
+            .background(.ultraThinMaterial)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .frame(height: 24)
+                    .mask {
+                        LinearGradient(
+                            colors: [.black, .clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                    .offset(y: 24)
+                    .allowsHitTesting(false)
+            }
             conversationView
         }
         .background {
-            SensePalette.background.ignoresSafeArea()
+            TodayNatureBackdrop()
+                .ignoresSafeArea()
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+        #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
+        #endif
         .settingsSheet(isPresented: $isShowingSettings)
-        .onAppear { navigationState.setChatScreen(tabBarVisibilityID, visible: true) }
-        .onDisappear { navigationState.setChatScreen(tabBarVisibilityID, visible: false) }
+        .onDisappear { conversation.clearConversation() }
         .task {
             await health.refresh()
             await health.refreshCatalog()
@@ -258,18 +372,10 @@ struct HealthChatView: View {
                         }
                     }
 
-                    if conversation.isSending {
-                        HStack(spacing: 9) {
-                            Image(systemName: "sparkles").foregroundStyle(.tint)
-                            ProgressView().controlSize(.small)
-                            Text("Schreibt …")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 10)
-                        .background(SensePalette.surface, in: ChatBubbleShape(isOutgoing: false))
-                        .id("generating")
+                    if conversation.isLoadingContext || conversation.isSending {
+                        ChatProgressStatus(details: conversation.activeContextDetails,
+                                           isGenerating: conversation.isSending)
+                            .id("chat-progress")
                     }
                 }
                 .padding(.horizontal, 18)
@@ -278,11 +384,21 @@ struct HealthChatView: View {
                 .frame(maxWidth: .infinity)
             }
             .defaultScrollAnchor(.bottom)
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12)
+                    .onChanged { value in
+                        if value.translation.height < -8, isInputFocused {
+                            isInputFocused = false
+                        }
+                    }
+            )
             .onChange(of: conversation.messages.count) { _, _ in
                 guard let lastMessage = conversation.messages.last else { return }
-                withAnimation(.smooth(duration: 0.25)) { proxy.scrollTo(lastMessage.id, anchor: .bottom) }
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) { proxy.scrollTo(lastMessage.id, anchor: .bottom) }
             }
-            .animation(.snappy(duration: 0.32), value: conversation.messages.count)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.32), value: conversation.messages.count)
         }
     }
 
@@ -313,8 +429,22 @@ struct HealthChatView: View {
         .glassEffect(.regular.interactive(true), in: Capsule())
         .padding(.horizontal, 16)
         .padding(.top, 9)
-        .padding(.bottom, 8)
-        .background(.clear)
+        .padding(.bottom, 10)
+        .background { Rectangle().fill(.ultraThinMaterial).ignoresSafeArea(edges: .bottom) }
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .frame(height: 26)
+                .mask {
+                    LinearGradient(
+                        colors: [.clear, .black],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+                .offset(y: -26)
+                .allowsHitTesting(false)
+        }
     }
 
     private func sendDraft() {
@@ -322,6 +452,10 @@ struct HealthChatView: View {
         guard senseAIEnabled, !message.isEmpty else { return }
         draft = ""
         Task {
+            let historyMetrics = HealthChatModel.historyMetrics(for: message)
+            if !historyMetrics.isEmpty {
+                await health.refreshMetricHistories(for: historyMetrics)
+            }
             let calendarFacts = calendarContextEnabled ? calendar.context(targetSleepHours: sleepGoalHours, wakeLeadMinutes: wakeLeadMinutes) : ""
             let nutritionFacts = NutritionStore.dailyContext(targetMilliliters: effectiveFluidGoalMilliliters)
             await conversation.send(message, feeling: initialFeeling, health: health.snapshot,
@@ -332,32 +466,105 @@ struct HealthChatView: View {
 
 private struct ChatBubble: View {
     let message: HealthChatMessage
+    @State private var isShowingContext = false
 
     private var isUser: Bool { message.role == .user }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 7) {
-            if isUser { Spacer(minLength: 44) }
-            Text(message.text)
-                .font(.body)
-                .foregroundStyle(isUser ? Color.white : Color.primary)
-                .lineSpacing(3)
-                .textSelection(.enabled)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background {
-                    ChatBubbleShape(isOutgoing: isUser)
-                        .fill(isUser ? SensePalette.accent : SensePalette.surface)
-                }
-                .overlay {
-                    if !isUser {
-                        ChatBubbleShape(isOutgoing: false)
-                            .stroke(SensePalette.edge.opacity(0.8), lineWidth: 1)
+        VStack(alignment: isUser ? .trailing : .leading, spacing: 8) {
+            HStack {
+                if isUser { Spacer(minLength: 42) }
+                Text(message.text)
+                    .font(.body)
+                    .foregroundStyle(.primary)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: isUser ? 390 : 500, alignment: .leading)
+                    .glassEffect(
+                        .regular.tint(SensePalette.accent.opacity(isUser ? 0.34 : 0.14)),
+                        in: ChatBubbleShape(isOutgoing: isUser)
+                    )
+                if !isUser { Spacer(minLength: 42) }
+            }
+            if !isUser && !message.contextDetails.isEmpty {
+                DisclosureGroup(isExpanded: $isShowingContext) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        ForEach(message.contextDetails, id: \.self) { item in
+                            Label(item, systemImage: "checkmark.circle")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
+                    .padding(.top, 7)
+                } label: {
+                    Label(message.contextSummary ?? SenseLanguage.text("Greift auf Gesundheitsdaten zu"), systemImage: "waveform.path.ecg")
+                        .font(.caption.weight(.medium)).foregroundStyle(SensePalette.accent)
                 }
-            if !isUser { Spacer(minLength: 44) }
+                .tint(.secondary)
+                .frame(maxWidth: 310, alignment: .leading)
+                .padding(.top, 3)
+            }
         }
         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+    }
+}
+
+private struct ChatProgressStatus: View {
+    let details: [String]
+    let isGenerating: Bool
+    @State private var isExpanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            DisclosureGroup(isExpanded: $isExpanded) {
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(details, id: \.self) { detail in
+                        Label(detail, systemImage: "checkmark.circle")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.top, 6)
+            } label: {
+                Label("Greift auf Gesundheitsdaten zu", systemImage: "waveform.path.ecg")
+                    .font(.caption.weight(.medium)).foregroundStyle(SensePalette.accent)
+            }
+            .tint(.secondary)
+
+            if isGenerating {
+                BouncingChatDots()
+                    .frame(width: 46, height: 30)
+                    .glassEffect(.regular.tint(SensePalette.accent.opacity(0.12)), in: Capsule())
+                    .accessibilityLabel(SenseLanguage.text("Antwort wird generiert"))
+            }
+        }
+        .frame(maxWidth: 320, alignment: .leading)
+        .padding(12)
+        .glassEffect(
+            .regular.tint(SensePalette.accent.opacity(0.10)),
+            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+        )
+    }
+}
+
+private struct BouncingChatDots: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isAnimating = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<3, id: \.self) { index in
+                Circle()
+                    .fill(SensePalette.accent)
+                    .frame(width: 5, height: 5)
+                    .offset(y: reduceMotion ? 0 : (isAnimating ? -4 : 2))
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.42).repeatForever().delay(Double(index) * 0.12), value: isAnimating)
+            }
+        }
+        .frame(height: 12)
+        .onAppear { isAnimating = !reduceMotion }
+        .accessibilityHidden(true)
     }
 }
 

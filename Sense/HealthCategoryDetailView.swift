@@ -2,19 +2,35 @@ import Charts
 import SwiftUI
 
 struct HealthCategoryDetailView: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(HealthAccessManager.self) private var health
     @AppStorage("healthy.dataRange") private var selectedRange = HealthDataRange.week.rawValue
+    @AppStorage("healthy.selectedDataDate") private var selectedDataDate = Date.now.timeIntervalSince1970
     @State private var isShowingSettings = false
+    @State private var historicalSleepPhases: [HealthSleepPhase] = []
 
     let category: HealthCategory
 
     private var activeRange: HealthDataRange { HealthDataRange(rawValue: selectedRange) ?? .week }
+    private var selectedDate: Date { Date(timeIntervalSince1970: selectedDataDate) }
+
+    private var categoryHistoryMetrics: Set<HealthMetric> {
+        switch category {
+        case .sleep: [.sleep]
+        case .heart: [.hrv, .restingHeartRate, .heartRate, .walkingHeartRate, .oxygenSaturation]
+        case .activity: [.steps, .walkingDistance, .activeEnergy, .exercise, .stand, .flights]
+        case .mindfulness: [.mindfulness]
+        case .body: [.bodyMass, .bodyFat, .height]
+        default: []
+        }
+    }
 
     private var metrics: [(String, String, String, Double?)] {
         let data = health.snapshot
-        let sleep = activeRange == .day ? data.sleepHours : average(.sleep)
+        let sleep = activeRange == .day ? rangeValue(.sleep, fallback: data.sleepHours) : average(.sleep)
         let sleepTitle = activeRange == .day
-            ? SenseLanguage.text("Schlafdauer letzte Nacht")
+            ? "\(SenseLanguage.text("Schlaf")) · \(activeRange.title(for: selectedDate))"
             : "\(SenseLanguage.text("Schlafdauer (Ø)")) · \(periodDescription)"
         let core: [(String, String, String, Double?)] = switch category {
         case .sleep: [(sleepTitle, SenseLanguage.sleepDuration(sleep), "", sleep)]
@@ -52,18 +68,20 @@ struct HealthCategoryDetailView: View {
 
     private var chartData: [HealthSamplePoint] {
         if ![HealthCategory.sleep, .heart, .activity, .mindfulness, .body].contains(category) {
-            guard let selectedMetric = HealthCatalogMetric.metrics(for: category).first(where: { !(health.snapshot.catalogHistory[$0.id] ?? []).isEmpty }) else {
+            guard let selectedPoints = HealthCatalogMetric.metrics(for: category)
+                .map({ filtered(health.snapshot.catalogHistory[$0.id] ?? []) })
+                .first(where: { !$0.isEmpty }) else {
                 return []
             }
-            return filtered(health.snapshot.catalogHistory[selectedMetric.id] ?? [])
+            return selectedPoints
         }
         let points = health.snapshot.history[healthMetric] ?? []
         return filtered(points)
     }
 
     private func filtered(_ points: [HealthSamplePoint]) -> [HealthSamplePoint] {
-        let start = category == .sleep ? activeRange.sleepStartDate : activeRange.startDate
-        return points.filter { $0.date >= start }
+        let interval = activeRange.interval(containing: selectedDate)
+        return points.filter { $0.date >= interval.start && $0.date < interval.end }
     }
 
     private var healthMetric: HealthMetric {
@@ -78,53 +96,86 @@ struct HealthCategoryDetailView: View {
     }
 
     private func rangeValue(_ metric: HealthMetric, fallback: Double?) -> Double? {
-        guard activeRange != .day else { return fallback }
         let points = filtered(health.snapshot.history[metric] ?? [])
+        if activeRange == .day {
+            return points.last?.value ?? (Calendar.current.isDateInToday(selectedDate) ? fallback : nil)
+        }
         guard !points.isEmpty else { return nil }
         return points.map(\.value).reduce(0, +) / Double(points.count)
     }
 
     private func scopedTitle(_ key: String) -> String {
-        guard activeRange != .day else { return SenseLanguage.text(key) }
         let averageKey: String
         switch key {
         case "Schritte heute": averageKey = "Schritte"
         case "Achtsamkeit heute": averageKey = "Achtsamkeit"
         default: averageKey = key
         }
+        guard activeRange != .day else { return SenseLanguage.text(averageKey) }
         return "\(SenseLanguage.text(averageKey)) · Ø"
     }
 
     var body: some View {
         ZStack {
-            SensePalette.background.ignoresSafeArea()
+            TodayNatureBackdrop()
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 18) {
                     HealthDataRangePicker(selection: $selectedRange)
-                    summaryCard
-                    chartCard
-                    if category == .sleep { sleepPhasesSection }
+                    HealthDataPeriodNavigator(selection: $selectedRange, date: selectedDateBinding)
+                    DuoAdaptiveColumns(spacing: 20) {
+                        summaryCard
+                    } trailing: {
+                        chartCard
+                    }
+                    if category == .sleep && activeRange == .day {
+                        sleepPhasesSection
+                            .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
+                    }
                     detailRows
+                        .id("\(activeRange.rawValue)-\(selectedDataDate)")
+                        .transition(reduceMotion ? .identity : .opacity)
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
                 .padding(.bottom, 24)
-                .frame(maxWidth: 680)
+                .frame(maxWidth: horizontalSizeClass == .regular ? 1120 : 680)
                 .frame(maxWidth: .infinity)
             }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: selectedRange)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: selectedDataDate)
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
         }
         .navigationTitle(category.title)
+        #if os(iOS)
         .navigationBarTitleDisplayMode(.large)
+        #endif
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .primaryAction) {
                 SettingsGlassButton(inToolbar: true) { isShowingSettings = true }
             }
         }
         .settingsSheet(isPresented: $isShowingSettings)
         .task {
+            if HealthDataRange(rawValue: selectedRange) == nil { selectedRange = HealthDataRange.week.rawValue }
             await health.refresh()
+            await health.refreshMetricHistories(for: categoryHistoryMetrics)
             await health.refreshCatalog()
         }
+        .task(id: "\(activeRange.rawValue)-\(Calendar.current.startOfDay(for: selectedDate).timeIntervalSince1970)") {
+            if category == .sleep && activeRange == .day {
+                historicalSleepPhases = await health.sleepPhases(for: selectedDate)
+            } else {
+                historicalSleepPhases = []
+            }
+        }
+    }
+
+    private var selectedDateBinding: Binding<Date> {
+        Binding(
+            get: { Date(timeIntervalSince1970: selectedDataDate) },
+            set: { selectedDataDate = $0.timeIntervalSince1970 }
+        )
     }
 
     private var summaryCard: some View {
@@ -149,7 +200,7 @@ struct HealthCategoryDetailView: View {
             HStack {
                 Text("Verlauf").font(.headline)
                 Spacer()
-                Text(activeRange.label).font(.caption).foregroundStyle(.secondary)
+                Text(activeRange.title(for: selectedDate)).font(.caption).foregroundStyle(.secondary)
             }
             if chartData.isEmpty {
                 ContentUnavailableView("Keine Messungen", systemImage: "chart.xyaxis.line",
@@ -166,7 +217,7 @@ struct HealthCategoryDetailView: View {
                 .chartXAxis { AxisMarks(values: .automatic(desiredCount: 5)) }
                 .chartYAxis { AxisMarks(position: .leading) }
                 .frame(height: 130)
-                .accessibilityLabel("\(SenseLanguage.text("Verlauf von")) \(category.title) \(SenseLanguage.text("für")) \(activeRange.label)")
+                .accessibilityLabel("\(SenseLanguage.text("Verlauf von")) \(category.title) \(SenseLanguage.text("für")) \(activeRange.title(for: selectedDate))")
             }
         }
         .padding(16)
@@ -178,16 +229,16 @@ struct HealthCategoryDetailView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Schlafphasen").font(.headline)
                 Spacer()
-                Text("Letzte Nacht").font(.caption).foregroundStyle(.secondary)
+                Text(activeRange.title(for: selectedDate)).font(.caption).foregroundStyle(.secondary)
             }
-            if health.snapshot.sleepPhases.isEmpty {
+            if displayedSleepPhases.isEmpty {
                 ContentUnavailableView("Keine Schlafphasen", systemImage: "bed.double",
                                        description: Text("Für diese Nacht liegen in Apple Health keine Schlafphasen vor."))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
             } else {
                 VStack(spacing: 0) {
-                    ForEach(Array(health.snapshot.sleepPhases.enumerated()), id: \.element.id) { index, phase in
+                    ForEach(Array(displayedSleepPhases.enumerated()), id: \.element.id) { index, phase in
                         HStack(spacing: 12) {
                             Capsule()
                                 .fill(sleepStageColor(phase.stage))
@@ -202,7 +253,7 @@ struct HealthCategoryDetailView: View {
                                 .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                         }
                         .padding(.vertical, 10)
-                        if index < health.snapshot.sleepPhases.count - 1 {
+                        if index < displayedSleepPhases.count - 1 {
                             Rectangle().fill(SensePalette.edge).frame(height: 1)
                         }
                     }
@@ -211,6 +262,10 @@ struct HealthCategoryDetailView: View {
         }
         .padding(16)
         .healthPanel()
+    }
+
+    private var displayedSleepPhases: [HealthSleepPhase] {
+        Calendar.current.isDateInToday(selectedDate) ? health.snapshot.sleepPhases : historicalSleepPhases
     }
 
     private func sleepStageColor(_ stage: HealthSleepStage) -> Color {
@@ -245,7 +300,7 @@ struct HealthCategoryDetailView: View {
     }
 
     private var periodDescription: String {
-        activeRange.periodLabel
+        activeRange.title(for: selectedDate)
     }
 
     private func average(_ metric: HealthMetric) -> Double? {

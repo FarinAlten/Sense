@@ -3,6 +3,7 @@ import SwiftUI
 
 struct HealthMetricsSection: View {
     @Environment(HealthAccessManager.self) private var health
+    @State private var selectedCategory: HealthCategory?
     let isActive: Bool
 
     var body: some View {
@@ -10,26 +11,33 @@ struct HealthMetricsSection: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Schlaf & Erholung")
                     .font(.title3.weight(.semibold))
-                Spacer()
-                Text("Letzte Nacht")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
             }
 
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: 12) {
-                    sleepCard
-                    recoveryCard
+                    metricLink(category: .sleep, title: "Schlaf", context: "Letzte Nacht", value: SenseLanguage.sleepDuration(health.snapshot.sleepHours), unit: "", symbol: "bed.double.fill", metric: .sleep)
+                    metricLink(category: .heart, title: "Erholung", context: "Letzte Messung", value: health.snapshot.hrvMilliseconds.map { $0.formatted(.number.precision(.fractionLength(0))) } ?? "–", unit: "ms", symbol: "waveform.path.ecg", metric: .hrv)
                 }
+                .frame(minWidth: 520, alignment: .top)
                 VStack(spacing: 12) {
-                    sleepCard
-                    recoveryCard
+                    metricLink(category: .sleep, title: "Schlaf", context: "Letzte Nacht", value: SenseLanguage.sleepDuration(health.snapshot.sleepHours), unit: "", symbol: "bed.double.fill", metric: .sleep)
+                    metricLink(category: .heart, title: "Erholung", context: "Letzte Messung", value: health.snapshot.hrvMilliseconds.map { $0.formatted(.number.precision(.fractionLength(0))) } ?? "–", unit: "ms", symbol: "waveform.path.ecg", metric: .hrv)
                 }
             }
         }
         .task(id: isActive) {
             guard isActive else { return }
             await health.refresh()
+            await health.refreshMetricHistories(for: [.sleep, .hrv])
+        }
+        .sheet(item: $selectedCategory) { category in
+            NavigationStack {
+                HealthCategoryDetailView(category: category)
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(30)
+            .presentationBackground(.regularMaterial)
         }
     }
 
@@ -37,52 +45,41 @@ struct HealthMetricsSection: View {
         (health.snapshot.history[metric] ?? []).suffix(12).map { CGFloat($0.value) }
     }
 
-    private var sleepCard: some View {
-        NavigationLink {
-            HealthCategoryDetailView(category: .sleep)
+    private func metricLink(category: HealthCategory, title: String, context: String, value: String, unit: String, symbol: String, metric: HealthMetric) -> some View {
+        Button {
+            selectedCategory = category
         } label: {
-            HealthMetricCard(
-                title: "Schlaf", value: SenseLanguage.sleepDuration(health.snapshot.sleepHours),
-                unit: "", symbol: "bed.double.fill",
-                accent: SensePalette.accent, bars: chartValues(.sleep)
-            )
+            HealthMetricCell(title: title, context: context, value: value, unit: unit, symbol: symbol, bars: chartValues(metric))
+                .senseGlassCard(cornerRadius: 18)
         }
-        .buttonStyle(.plain)
-    }
-
-    private var recoveryCard: some View {
-        NavigationLink {
-            HealthCategoryDetailView(category: .heart)
-        } label: {
-            HealthMetricCard(
-                title: "Erholung", value: health.snapshot.hrvMilliseconds.map { $0.formatted(.number.precision(.fractionLength(0))) } ?? "–",
-                unit: "ms", symbol: "waveform.path.ecg",
-                accent: SensePalette.accent, bars: chartValues(.hrv)
-            )
-        }
-        .buttonStyle(.plain)
+        .buttonStyle(.sensePress)
+        .accessibilityHint(SenseLanguage.text("Details anzeigen"))
     }
 }
 
-private struct HealthMetricCard: View {
+private struct HealthMetricCell: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let title: String
+    let context: String
     let value: String
     let unit: String
     let symbol: String
-    let accent: Color
     let bars: [CGFloat]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Image(systemName: symbol)
                     .font(.body.weight(.medium))
-                    .foregroundStyle(accent)
+                    .foregroundStyle(SensePalette.accent)
                 Text(SenseLanguage.text(title))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                 Spacer(minLength: 4)
             }
+            Text(SenseLanguage.text(context))
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
 
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(value)
@@ -90,6 +87,7 @@ private struct HealthMetricCard: View {
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.72)
+                    .contentTransition(reduceMotion ? .identity : .numericText())
                 if !unit.isEmpty {
                     Text(unit)
                         .font(.caption.weight(.medium))
@@ -99,33 +97,59 @@ private struct HealthMetricCard: View {
             .minimumScaleFactor(0.8)
 
             Group {
-                if !bars.isEmpty {
+                if bars.count > 1 {
                     Chart {
+                        let average = bars.map(Double.init).reduce(0, +) / Double(bars.count)
+                        RuleMark(y: .value("Durchschnitt", average))
+                            .lineStyle(StrokeStyle(lineWidth: 0.8, dash: [2, 3]))
+                            .foregroundStyle(SensePalette.accent.opacity(0.18))
                         ForEach(bars.indices, id: \.self) { index in
-                            BarMark(
-                                x: .value("Messung", index),
-                                y: .value("Wert", Double(bars[index])),
-                                width: .fixed(8)
-                            )
-                                .foregroundStyle(accent)
-                                .cornerRadius(3)
+                            LineMark(x: .value("Messung", index), y: .value("Wert", Double(bars[index])))
+                                .interpolationMethod(.catmullRom)
+                                .lineStyle(StrokeStyle(lineWidth: 1.35))
+                                .foregroundStyle(SensePalette.accent.opacity(0.52))
+                        }
+                        if let lastIndex = bars.indices.last {
+                            PointMark(x: .value("Messung", lastIndex), y: .value("Wert", Double(bars[lastIndex])))
+                                .symbolSize(12)
+                                .foregroundStyle(SensePalette.accent.opacity(0.7))
                         }
                     }
                     .chartXAxis(.hidden)
                     .chartYAxis(.hidden)
                     .accessibilityLabel("\(SenseLanguage.text(title)), \(SenseLanguage.text("Verlauf der letzten Messungen"))")
                 } else {
-                    Label("Noch keine Daten", systemImage: "heart.text.square")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    Rectangle()
+                        .fill(SensePalette.accent.opacity(0.12))
+                        .frame(height: 1)
                 }
             }
-            .frame(height: 34, alignment: .center)
+            .frame(height: 20, alignment: .center)
+            .transition(reduceMotion ? .identity : .opacity)
         }
-        .padding(15)
-        .frame(maxWidth: .infinity, minHeight: 164, alignment: .topLeading)
+        .padding(.vertical, 2)
+        .frame(maxWidth: .infinity, minHeight: 116, alignment: .topLeading)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .healthCard(cornerRadius: 14)
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(Rectangle())
+        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: bars)
     }
+}
+
+#Preview("Schlaf & Erholung – Hell") {
+    NavigationStack {
+        HealthMetricsSection(isActive: false)
+            .padding()
+            .environment(HealthAccessManager.shared)
+    }
+    .preferredColorScheme(.light)
+}
+
+#Preview("Schlaf & Erholung – Große Schrift") {
+    NavigationStack {
+        HealthMetricsSection(isActive: false)
+            .padding()
+            .environment(HealthAccessManager.shared)
+            .dynamicTypeSize(.accessibility2)
+    }
+    .preferredColorScheme(.dark)
 }

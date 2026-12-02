@@ -4,6 +4,7 @@ import UserNotifications
 
 private enum SettingsCategory: String, CaseIterable, Hashable, Identifiable {
     case personalData
+    case sleep
     case general
     case notifications
     case appearance
@@ -15,6 +16,7 @@ private enum SettingsCategory: String, CaseIterable, Hashable, Identifiable {
     var title: String {
         switch self {
         case .personalData: SenseLanguage.text("Persönliche Daten")
+        case .sleep: SenseLanguage.text("Schlaf")
         case .general: SenseLanguage.text("Allgemein")
         case .notifications: SenseLanguage.text("Benachrichtigungen")
         case .appearance: SenseLanguage.text("Darstellung")
@@ -23,20 +25,10 @@ private enum SettingsCategory: String, CaseIterable, Hashable, Identifiable {
         }
     }
 
-    var subtitle: String {
-        switch self {
-        case .personalData: SenseLanguage.text("Persönliche Angaben und Health-Daten")
-        case .general: SenseLanguage.text("Sprache und App-Einstellungen")
-        case .notifications: SenseLanguage.text("Erinnerungen verwalten")
-        case .appearance: SenseLanguage.text("Erscheinungsbild der App")
-        case .senseAI: SenseLanguage.text("Tagesübersicht und Gesundheitschat")
-        case .versionHistory: SenseLanguage.text("Neuigkeiten zu App-Updates")
-        }
-    }
-
     var symbol: String {
         switch self {
         case .personalData: "person.crop.circle"
+        case .sleep: "bed.double"
         case .general: "gearshape"
         case .notifications: "bell"
         case .appearance: "circle.lefthalf.filled"
@@ -53,30 +45,51 @@ private struct AccentOption: Identifiable {
 
 struct SettingsView: View {
     @Environment(AppNavigationState.self) private var navigationState
+    @Environment(\.dismiss) private var dismiss
     @State private var tabBarVisibilityID = UUID()
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    categoryGroup([.personalData])
-                    categoryGroup(Array(SettingsCategory.allCases.dropFirst()))
-                    Text("\(SenseLanguage.text("Version")) \(SenseReleaseHistory.currentVersion)")
-                        .font(.footnote.monospaced())
-                        .foregroundStyle(.tertiary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.top, 2)
+            List {
+                Section {
+                    ForEach([SettingsCategory.personalData]) { category in
+                        NavigationLink {
+                            SettingsCategoryView(category: category)
+                        } label: {
+                            settingsRow(category)
+                        }
+                    }
                 }
-                .navigationTitle(SenseLanguage.text("Einstellungen"))
-                .navigationBarTitleDisplayMode(.large)
+
+                Section {
+                    ForEach([SettingsCategory.general, .notifications, .appearance, .sleep, .senseAI, .versionHistory]) { category in
+                        NavigationLink {
+                            SettingsCategoryView(category: category)
+                        } label: {
+                            settingsRow(category)
+                        }
+                    }
+                }
+
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .padding(.bottom, 32)
-            .frame(maxWidth: 680)
-            .frame(maxWidth: .infinity)
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(.clear)
+            .navigationTitle(SenseLanguage.text("Einstellungen"))
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.large)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel(SenseLanguage.text("Schließen"))
+                }
+            }
         }
-        .background(SensePalette.background)
         .tint(SensePalette.accent)
         .onAppear { navigationState.setSettingsScreen(tabBarVisibilityID, visible: true) }
         .onDisappear { navigationState.setSettingsScreen(tabBarVisibilityID, visible: false) }
@@ -84,51 +97,40 @@ struct SettingsView: View {
 
     private func settingsRow(_ category: SettingsCategory) -> some View {
         HStack(spacing: 13) {
-            Image(systemName: category.symbol)
-                .font(.body.weight(.medium))
-                .foregroundStyle(SensePalette.accent)
-                .frame(width: 25)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(category.title).font(.body.weight(.medium)).foregroundStyle(.primary)
-                Text(category.subtitle).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.tertiary)
+            Label(category.title, systemImage: category.symbol)
+                .foregroundStyle(.primary)
+                .labelStyle(SettingsCategoryLabelStyle())
         }
-        .padding(.vertical, 14)
         .contentShape(Rectangle())
     }
 
-    private func categoryGroup(_ categories: [SettingsCategory]) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(categories.enumerated()), id: \.element.id) { index, category in
-                NavigationLink {
-                    SettingsCategoryView(category: category)
-                } label: {
-                    settingsRow(category)
-                }
-                .buttonStyle(.plain)
-                if index < categories.count - 1 {
-                    Rectangle().fill(SensePalette.edge).frame(height: 1)
-                }
-            }
+}
+
+private struct SettingsCategoryLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 12) {
+            configuration.icon
+                .foregroundStyle(SensePalette.accent)
+                .frame(width: 25)
+            configuration.title
         }
-        .padding(.horizontal, 15)
-        .healthPanel()
     }
 }
 
 private struct SettingsCategoryView: View {
+    @Environment(HealthAccessManager.self) private var health
     @Environment(CalendarAccessManager.self) private var calendar
+    @Environment(\.colorScheme) private var colorScheme
 
     @AppStorage("healthy.appearance") private var appearance = "dark"
-    @AppStorage("healthy.accentColor") private var accentColor = "blue"
+    @AppStorage("healthy.accentColor") private var accentColor = "red"
+    @AppStorage("healthy.darkModeColorBackgroundEnabled") private var darkModeColorBackgroundEnabled = false
     @AppStorage(SenseLanguage.preferenceKey) private var appLanguage = "system"
     @AppStorage("healthy.reminderEnabled") private var reminderEnabled = false
     @AppStorage("healthy.senseAIEnabled") private var senseAIEnabled = true
     @AppStorage("healthy.calendarContextEnabled") private var calendarContextEnabled = false
+    @AppStorage("healthy.sleepBedtimeReminderEnabled") private var bedtimeRemindersEnabled = true
+    @AppStorage("healthy.sleepPlanActive") private var sleepPlanActive = false
     @AppStorage("healthy.sleepGoalHours") private var sleepGoalHours = 8.0
     @AppStorage("healthy.wakeLeadMinutes") private var wakeLeadMinutes = 120
     @AppStorage("healthy.defaultWakeTimeMinutes") private var defaultWakeMinutes = 450
@@ -136,6 +138,8 @@ private struct SettingsCategoryView: View {
     @AppStorage("healthy.profileName") private var profileName = ""
     @AppStorage("healthy.profileBirthDate") private var profileBirthDate = ""
     @AppStorage("healthy.profileGender") private var profileGender = "unspecified"
+    @AppStorage("healthy.profileBirthDateManuallyEdited") private var birthDateManuallyEdited = false
+    @AppStorage("healthy.profileGenderManuallyEdited") private var genderManuallyEdited = false
 
     let category: SettingsCategory
 
@@ -146,40 +150,34 @@ private struct SettingsCategoryView: View {
     @State private var canOpenAppSettings = false
     @State private var isRequestingHealth = false
     @State private var isRequestingCalendar = false
-    @State private var selectedBirthDate = Date()
-    @State private var showingBirthDatePicker = false
+    @State private var isApplyingHealthProfile = false
+    @State private var isShowingSleepPlan = false
+    @State private var isUpdatingSleepAlarm = false
+    @State private var selectedBirthDate = Calendar.current.date(from: DateComponents(year: 2000, month: 1, day: 1)) ?? .now
+    @State private var isShowingBirthDatePicker = false
+    @State private var iCloudSync = ICloudSettingsSync.shared
 
     var body: some View {
-        ScrollView {
+        Form {
             categoryContent
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
-            .padding(.bottom, 32)
-            .frame(maxWidth: 680)
-            .frame(maxWidth: .infinity)
-            .navigationTitle(category.title)
-            .navigationBarTitleDisplayMode(.large)
         }
-        .background(SensePalette.background)
+        .navigationTitle(category.title)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.large)
+        #endif
+        .tint(SensePalette.accent)
+        .task { iCloudSync.start() }
+        .sensoryFeedback(.selection, trigger: appLanguage)
         .onAppear(perform: restoreReminderTime)
-        .onChange(of: reminderTime) { _, newTime in
-            UserDefaults.standard.set(newTime, forKey: "healthy.reminderTime")
-            if reminderEnabled { scheduleReminder() }
+        .task { await syncHealthProfile() }
+        .sheet(isPresented: $isShowingSleepPlan) {
+            SleepPlanView()
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(.clear)
         }
-        .alert(SenseLanguage.text(alertTitle), isPresented: $showingAlert) {
-            if canOpenAppSettings {
-                Button("Später", role: .cancel) { }
-                Button("Einstellungen öffnen") {
-                    guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-                    UIApplication.shared.open(url)
-                }
-            } else {
-                Button("OK", role: .cancel) { }
-            }
-        } message: {
-            Text(SenseLanguage.text(alertMessage))
-        }
-        .sheet(isPresented: $showingBirthDatePicker) {
+        .sheet(isPresented: $isShowingBirthDatePicker) {
             NavigationStack {
                 DatePicker(
                     SenseLanguage.text("Geburtsdatum"),
@@ -190,254 +188,314 @@ private struct SettingsCategoryView: View {
                 .datePickerStyle(.graphical)
                 .padding()
                 .navigationTitle(SenseLanguage.text("Geburtsdatum"))
+                #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
+                #endif
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(SenseLanguage.text("Abbrechen")) { showingBirthDatePicker = false }
+                        Button("Abbrechen") { isShowingBirthDatePicker = false }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(SenseLanguage.text("Sichern")) {
+                        Button("Sichern") {
                             profileBirthDate = String(selectedBirthDate.timeIntervalSince1970)
-                            showingBirthDatePicker = false
+                            birthDateManuallyEdited = true
+                            isShowingBirthDatePicker = false
                         }
                     }
                 }
             }
             .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
         }
+        .onChange(of: reminderTime) { _, newTime in
+            UserDefaults.standard.set(newTime, forKey: "healthy.reminderTime")
+            if reminderEnabled { scheduleReminder() }
+        }
+        .onChange(of: sleepGoalHours) { _, _ in refreshSleepAlarmsIfActive() }
+        .onChange(of: wakeLeadMinutes) { _, _ in refreshSleepAlarmsIfActive() }
+        .onChange(of: defaultWakeMinutes) { _, _ in refreshSleepAlarmsIfActive() }
+        .onChange(of: bedtimeRemindersEnabled) { _, _ in refreshSleepAlarmsIfActive() }
+        .alert(SenseLanguage.text(alertTitle), isPresented: $showingAlert) {
+            if canOpenAppSettings {
+                Button("Später", role: .cancel) { }
+                Button("Einstellungen öffnen") {
+                    openSystemSettings()
+                }
+            } else {
+                Button("OK", role: .cancel) { }
+            }
+        } message: {
+            Text(SenseLanguage.text(alertMessage))
+        }
+    }
+
+    private func openSystemSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
     }
 
     @ViewBuilder
     private var categoryContent: some View {
         switch category {
         case .personalData:
-            VStack(spacing: 18) {
-                settingsPanel("Dein Profil") {
-                    VStack(spacing: 0) {
-                        profileRow("Name") {
-                            TextField("Dein Name", text: $profileName)
-                                .textContentType(.name)
-                                .textFieldStyle(.plain)
-                                .multilineTextAlignment(.trailing)
-                                .accessibilityLabel("Name")
-                        }
-                        profileDivider
-                        profileRow("Geburtsdatum") {
-                            Button {
-                                selectedBirthDate = Date(timeIntervalSince1970: Double(profileBirthDate) ?? Date.now.timeIntervalSince1970)
-                                showingBirthDatePicker = true
-                            } label: {
-                                HStack(spacing: 7) {
-                                    Text(profileBirthDate.isEmpty ? SenseLanguage.text("Datum auswählen") : formattedBirthDate)
-                                        .foregroundStyle(profileBirthDate.isEmpty ? .secondary : .primary)
-                                    Image(systemName: "calendar").foregroundStyle(SensePalette.accent)
-                                }
-                                .font(.body)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        profileDivider
-                        profileRow("Geschlecht") {
-                            Picker("Geschlecht", selection: $profileGender) {
-                                Text("Weiblich").tag("female")
-                                Text("Männlich").tag("male")
-                                Text("Divers").tag("diverse")
-                                Text("Keine Angabe").tag("unspecified")
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.menu)
+            settingsPanel("Dein Profil") {
+                TextField("Dein Name", text: $profileName)
+                    .textContentType(.name)
+                    .accessibilityLabel(SenseLanguage.text("Name"))
+                if Double(profileBirthDate) != nil {
+                    DatePicker(
+                        "Geburtsdatum",
+                        selection: profileBirthDateBinding,
+                        in: Date(timeIntervalSince1970: 0)...Date.now,
+                        displayedComponents: .date
+                    )
+                    .datePickerStyle(.compact)
+                } else {
+                    Button {
+                        selectedBirthDate = health.personalDetails.dateOfBirth
+                            ?? Calendar.current.date(from: DateComponents(year: 2000, month: 1, day: 1))
+                            ?? .now
+                        isShowingBirthDatePicker = true
+                    } label: {
+                        LabeledContent("Geburtsdatum") {
+                            Text("Datum auswählen")
+                                .foregroundStyle(.secondary)
                         }
                     }
+                    .buttonStyle(.plain)
                 }
-                settingsPanel("Apple Health") {
-                    HStack(spacing: 12) {
-                        Image(systemName: "heart.text.square").foregroundStyle(SensePalette.accent)
-                        Text("Apple Health").font(.body.weight(.medium))
-                        Spacer()
-                        Button(action: requestHealthAccess) {
-                            if isRequestingHealth { ProgressView().controlSize(.small) }
-                            else { Text("Verwalten") }
-                        }
-                        .buttonStyle(.teslaSecondary)
-                        .disabled(isRequestingHealth)
+                Picker("Geschlecht", selection: Binding(
+                    get: { profileGender },
+                    set: { value in
+                        profileGender = value
+                        if !isApplyingHealthProfile { genderManuallyEdited = true }
                     }
-                }
-                settingsPanel("Tagesplanung") {
-                    TeslaToggleRow(title: "Kalender einbeziehen", isOn: calendarBinding)
-                        .disabled(isRequestingCalendar)
-                    profileDivider
-                    TeslaAdjuster(title: "Schlafziel", value: sleepGoalBinding, range: 6...10, step: 1) { "\($0) Std." }
-                    profileDivider
-                    TeslaAdjuster(title: "Aufstehzeit ohne Termin", value: $defaultWakeMinutes, range: 300...720, step: 15, valueText: wakeTimeText)
-                    profileDivider
-                    TeslaAdjuster(title: "Vor dem ersten Termin aufstehen", value: $wakeLeadMinutes, range: 0...240, step: 15, valueText: wakeLeadText)
-                }
-                settingsPanel("Trinkziel") {
-                    TeslaAdjuster(title: "Grundziel", value: $dailyFluidGoalMilliliters, range: 1_000...4_000, step: 250) {
-                        "\((Double($0) / 1_000).formatted(.number.locale(SenseLanguage.locale).precision(.fractionLength(0...2)))) l"
-                    }
+                )) {
+                    Text("Weiblich").tag("female")
+                    Text("Männlich").tag("male")
+                    Text("Divers").tag("diverse")
+                    Text("Keine Angabe").tag("unspecified")
                 }
             }
+            settingsPanel("Apple Health") {
+                HStack(spacing: 12) {
+                    Image(systemName: "heart.text.square").foregroundStyle(SensePalette.accent)
+                    Text("Apple Health").font(.body.weight(.medium))
+                    Spacer()
+                    Button(action: requestHealthAccess) {
+                        if isRequestingHealth { ProgressView().controlSize(.small) }
+                        else { Text("Verwalten") }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isRequestingHealth)
+                }
+            }
+            settingsPanel("Trinkziel") {
+                Stepper(value: $dailyFluidGoalMilliliters, in: 1_000...4_000, step: 250) {
+                    LabeledContent("Grundziel", value: "\((Double(dailyFluidGoalMilliliters) / 1_000).formatted(.number.locale(SenseLanguage.locale).precision(.fractionLength(0...2)))) l")
+                }
+            }
+
+        case .sleep:
+            settingsPanel("Schlafziel") {
+                Stepper(value: $sleepGoalHours, in: 6...10, step: 0.25) {
+                    LabeledContent("Schlafziel", value: SenseLanguage.sleepDuration(sleepGoalHours))
+                }
+            }
+            settingsPanel("Schlafplan und Wecker") {
+                SenseToggleRow(
+                    title: "Schlafplan-Wecker",
+                    detail: "Geplante Weckzeiten aktivieren",
+                    isOn: sleepAlarmBinding
+                )
+                .disabled(isUpdatingSleepAlarm)
+                DatePicker("Aufstehzeit ohne Termin", selection: defaultWakeTimeBinding, displayedComponents: .hourAndMinute)
+                SenseToggleRow(title: "Kalender einbeziehen", isOn: calendarBinding)
+                    .disabled(isRequestingCalendar)
+                if calendarContextEnabled {
+                    Stepper(value: $wakeLeadMinutes, in: 0...240, step: 15) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Vor dem ersten Termin aufstehen")
+                            Text(wakeLeadText(wakeLeadMinutes))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                SenseToggleRow(
+                    title: "30-Minuten-Erinnerung",
+                    detail: "Vor deiner empfohlenen Bettzeit",
+                    isOn: $bedtimeRemindersEnabled
+                )
+                Button {
+                    isShowingSleepPlan = true
+                } label: {
+                    Label("Weckzeiten bearbeiten", systemImage: "alarm")
+                }
+            }
+
         case .general:
             settingsPanel("App-Sprache") {
-                VStack(spacing: 0) {
-                    languageRow(code: "system", title: SenseLanguage.text("Gerätesprache"), detail: "Gerätesprache automatisch verwenden")
-                    profileDivider
-                    languageRow(code: "de", title: "Deutsch")
-                    profileDivider
-                    languageRow(code: "en", title: "English")
-                    profileDivider
-                    languageRow(code: "es", title: "Español")
-                    profileDivider
-                    languageRow(code: "fr", title: "Français")
+                Picker(SenseLanguage.text("Sprache"), selection: $appLanguage) {
+                    Text(SenseLanguage.text("Gerätesprache")).tag("system")
+                    Text("Deutsch").tag("de")
+                    Text("English").tag("en")
+                    Text("Español").tag("es")
+                    Text("Français").tag("fr")
                 }
+                #if os(iOS)
+                .pickerStyle(.navigationLink)
+                #else
+                .pickerStyle(.menu)
+                #endif
             }
+            settingsPanel("iCloud") {
+                LabeledContent {
+                    Label(
+                        SenseLanguage.text(iCloudSync.isAvailable ? "Aktiv" : "Nicht verfügbar"),
+                        systemImage: iCloudSync.isAvailable ? "checkmark.icloud" : "icloud.slash"
+                    )
+                    .foregroundStyle(.secondary)
+                } label: {
+                    Text(iCloudSync.statusTitle)
+                }
+                Text(iCloudSync.statusDetail)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
         case .notifications:
             settingsPanel("Check-in") {
-                TeslaToggleRow(title: "Tägliche Erinnerung", isOn: reminderBinding)
+                SenseToggleRow(title: "Tägliche Erinnerung", isOn: reminderBinding)
                 if reminderEnabled {
-                    profileDivider
                     DatePicker("Uhrzeit", selection: $reminderTime, displayedComponents: .hourAndMinute)
                         .datePickerStyle(.compact)
                 }
             }
+
         case .appearance:
             settingsPanel("Erscheinungsbild") {
-                VStack(alignment: .leading, spacing: 16) {
-                    TeslaSegmentControl(options: appearanceOptions, selection: appearanceSelection)
-                    profileDivider
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Akzentfarbe").font(.body.weight(.medium))
-                        HStack(spacing: 14) {
-                            ForEach(accentOptions, id: \.id) { option in
-                                Button {
-                                    withAnimation(.snappy(duration: 0.2)) { accentColor = option.id }
-                                } label: {
-                                    Circle().fill(option.color)
-                                        .frame(width: 34, height: 34)
-                                        .overlay {
-                                            let selected = accentColor == option.id
-                                            Circle().strokeBorder(selected ? (option.id == "white" ? Color.gray : Color.white.opacity(0.9)) : .clear, lineWidth: 2).padding(3)
-                                        }
-                                        .overlay {
-                                            if accentColor == option.id {
-                                                Image(systemName: "checkmark")
-                                                    .font(.caption.weight(.bold))
-                                                    .foregroundStyle(option.id == "white" ? .black : .white)
-                                            }
-                                        }
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(SenseLanguage.text(option.title))
-                                .accessibilityAddTraits(accentColor == option.id ? .isSelected : [])
-                            }
+                Picker(SenseLanguage.text("Modus"), selection: $appearance) {
+                    Text(SenseLanguage.text("System")).tag("system")
+                    Text(SenseLanguage.text("Hell")).tag("hell")
+                    Text(SenseLanguage.text("Dunkel")).tag("dark")
+                }
+                .pickerStyle(.segmented)
+
+                Picker(SenseLanguage.text("Akzentfarbe"), selection: $accentColor) {
+                    ForEach(accentOptions) { option in
+                        Label {
+                            Text(SenseLanguage.text(option.title))
+                        } icon: {
+                            Circle()
+                                .fill(option.color)
+                                .frame(width: 14, height: 14)
                         }
+                        .tag(option.id)
                     }
                 }
+                #if os(iOS)
+                .pickerStyle(.navigationLink)
+                #else
+                .pickerStyle(.menu)
+                #endif
+                .sensoryFeedback(.selection, trigger: accentColor)
+                NavigationLink {
+                    AppIconGalleryView()
+                } label: {
+                    Label("App-Icon", systemImage: "app")
+                }
+                if colorScheme == .dark {
+                    SenseToggleRow(
+                        title: "Farbiger Hintergrund im Dunkelmodus",
+                        detail: "Akzentfarbe im Hintergrund anzeigen",
+                        isOn: $darkModeColorBackgroundEnabled
+                    )
+                }
             }
+
         case .senseAI:
             settingsPanel("Persönliche Unterstützung") {
-                TeslaToggleRow(title: "Sense AI", detail: "Tagesübersicht und Gesundheitschat", isOn: $senseAIEnabled)
+                SenseToggleRow(title: "Sense AI", detail: "Tagesübersicht und Gesundheitschat", isOn: $senseAIEnabled)
             }
+
         case .versionHistory:
-            VersionHistoryContent()
+            settingsPanel("Versionsverlauf") {
+                VersionHistoryContent()
+            }
         }
     }
 
     private var accentOptions: [AccentOption] {
-        [AccentOption(id: "blue", title: "Blau", color: Color(red: 0.22, green: 0.55, blue: 0.95)),
-         AccentOption(id: "white", title: "Weiß", color: .white),
-         AccentOption(id: "teal", title: "Türkis", color: .teal),
-         AccentOption(id: "green", title: "Grün", color: .green),
-         AccentOption(id: "orange", title: "Orange", color: .orange),
-         AccentOption(id: "pink", title: "Rosa", color: .pink),
-         AccentOption(id: "purple", title: "Violett", color: .purple)]
+        [AccentOption(id: "red", title: "Rot", color: SensePalette.accent(named: "red")),
+         AccentOption(id: "blue", title: "Blau", color: SensePalette.accent(named: "blue")),
+         AccentOption(id: "white", title: "Weiß", color: SensePalette.accent(named: "white")),
+         AccentOption(id: "teal", title: "Türkis", color: SensePalette.accent(named: "teal")),
+         AccentOption(id: "green", title: "Grün", color: SensePalette.accent(named: "green")),
+         AccentOption(id: "orange", title: "Orange", color: SensePalette.accent(named: "orange")),
+         AccentOption(id: "pink", title: "Rosa", color: SensePalette.accent(named: "pink")),
+         AccentOption(id: "purple", title: "Violett", color: SensePalette.accent(named: "purple"))]
     }
 
     private func settingsPanel<Content: View>(
         _ title: String,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(SenseLanguage.text(title).uppercased())
-                .font(.caption.weight(.semibold))
-                .tracking(1.1)
-                .foregroundStyle(.secondary)
-                .padding(.leading, 3)
-            VStack(alignment: .leading, spacing: 15, content: content)
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .healthPanel()
+        Section {
+            content()
+        } header: {
+            Text(SenseLanguage.text(title))
         }
     }
 
-    private var profileDivider: some View {
-        Rectangle().fill(SensePalette.edge).frame(height: 1)
-    }
-
-    private func profileRow<Control: View>(
-        _ title: String,
-        @ViewBuilder control: () -> Control
-    ) -> some View {
-        HStack(spacing: 12) {
-            Text(SenseLanguage.text(title)).font(.body.weight(.medium))
-            Spacer(minLength: 8)
-            control()
-        }
-        .frame(minHeight: 48)
-    }
-
-    private func languageRow(code: String, title: String, detail: String? = nil) -> some View {
-        Button {
-            withAnimation(.snappy(duration: 0.2)) { appLanguage = code }
-        } label: {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.body.weight(.medium)).foregroundStyle(.primary)
-                    if let detail {
-                        Text(SenseLanguage.text(detail)).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                if appLanguage == code {
-                    Image(systemName: "checkmark")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(SensePalette.accent)
-                }
+    private var profileBirthDateBinding: Binding<Date> {
+        Binding(
+            get: {
+                Date(timeIntervalSince1970: Double(profileBirthDate) ?? selectedBirthDate.timeIntervalSince1970)
+            },
+            set: { date in
+                profileBirthDate = String(date.timeIntervalSince1970)
+                birthDateManuallyEdited = true
             }
-            .frame(minHeight: detail == nil ? 52 : 60)
-            .contentShape(Rectangle())
+        )
+    }
+
+    @MainActor
+    private func syncHealthProfile() async {
+        let defaults = UserDefaults.standard
+        if !genderManuallyEdited, defaults.object(forKey: "healthy.profileGenderManuallyEdited") == nil, profileGender != "unspecified" {
+            genderManuallyEdited = true
         }
-        .buttonStyle(.plain)
-        .sensoryFeedback(.selection, trigger: appLanguage)
+
+        let health = HealthAccessManager.shared
+        health.refreshPersonalDetails()
+        let details = health.personalDetails
+
+        isApplyingHealthProfile = true
+        defer { isApplyingHealthProfile = false }
+        if !birthDateManuallyEdited {
+            if let dateOfBirth = details.dateOfBirth {
+                profileBirthDate = String(dateOfBirth.timeIntervalSince1970)
+                selectedBirthDate = dateOfBirth
+            } else if let savedTimestamp = Double(profileBirthDate),
+                      Calendar.current.isDate(Date(timeIntervalSince1970: savedTimestamp), inSameDayAs: .now) {
+                // Remove a previous placeholder that was accidentally saved as today's date.
+                profileBirthDate = ""
+            }
+        }
+        if !genderManuallyEdited, let biologicalSex = details.biologicalSex {
+            profileGender = biologicalSex
+        }
     }
 
-    private var formattedBirthDate: String {
-        let date = Date(timeIntervalSince1970: Double(profileBirthDate) ?? Date.now.timeIntervalSince1970)
-        return date.formatted(.dateTime.day().month(.wide).year().locale(SenseLanguage.locale))
-    }
-
-    private var appearanceSelection: Binding<String> {
+    private var defaultWakeTimeBinding: Binding<Date> {
         Binding(get: {
-            switch appearance {
-            case "hell": SenseLanguage.text("Hell")
-            case "dark": SenseLanguage.text("Dunkel")
-            default: SenseLanguage.text("System")
-            }
-        }, set: { value in
-            if value == SenseLanguage.text("Hell") { appearance = "hell" }
-            else if value == SenseLanguage.text("Dunkel") { appearance = "dark" }
-            else { appearance = "system" }
+            let components = DateComponents(hour: defaultWakeMinutes / 60, minute: defaultWakeMinutes % 60)
+            return Calendar.current.date(from: components) ?? .now
+        }, set: { date in
+            let components = Calendar.current.dateComponents([.hour, .minute], from: date)
+            defaultWakeMinutes = (components.hour ?? 7) * 60 + (components.minute ?? 0)
         })
-    }
-
-    private var appearanceOptions: [String] {
-        [SenseLanguage.text("System"), SenseLanguage.text("Hell"), SenseLanguage.text("Dunkel")]
-    }
-
-    private var sleepGoalBinding: Binding<Int> {
-        Binding(get: { Int(sleepGoalHours) }, set: { sleepGoalHours = Double($0) })
     }
 
     private var reminderBinding: Binding<Bool> {
@@ -446,6 +504,10 @@ private struct SettingsCategoryView: View {
 
     private var calendarBinding: Binding<Bool> {
         Binding(get: { calendarContextEnabled }, set: { setCalendarContextEnabled($0) })
+    }
+
+    private var sleepAlarmBinding: Binding<Bool> {
+        Binding(get: { sleepPlanActive }, set: { setSleepAlarmEnabled($0) })
     }
 
     private func wakeLeadText(_ minutes: Int) -> String {
@@ -457,17 +519,13 @@ private struct SettingsCategoryView: View {
         return "\(hours) \(SenseLanguage.text("Std.")) \(remainder) \(SenseLanguage.text("Min."))"
     }
 
-    private func wakeTimeText(_ minutes: Int) -> String {
-        let components = DateComponents(hour: minutes / 60, minute: minutes % 60)
-        let time = Calendar.current.date(from: components) ?? .now
-        return SenseLanguage.time(time)
-    }
 
     private func setCalendarContextEnabled(_ enabled: Bool) {
         guard enabled != calendarContextEnabled else { return }
         guard enabled else {
             calendarContextEnabled = false
             calendar.clear()
+            refreshSleepAlarmsIfActive()
             return
         }
 
@@ -476,12 +534,59 @@ private struct SettingsCategoryView: View {
         Task { @MainActor in
             do {
                 try await calendar.requestAccess()
+                refreshSleepAlarmsIfActive()
             } catch {
                 calendarContextEnabled = false
                 calendar.clear()
                 presentAlert(title: "Kalenderzugriff nicht erteilt", message: error.localizedDescription)
             }
             isRequestingCalendar = false
+        }
+    }
+
+    private func setSleepAlarmEnabled(_ enabled: Bool) {
+        guard !isUpdatingSleepAlarm, enabled != sleepPlanActive else { return }
+        isUpdatingSleepAlarm = true
+        Task { @MainActor in
+            defer { isUpdatingSleepAlarm = false }
+            do {
+                let isActive = try await SleepPlanPreferences.setGlobalAlarmEnabled(
+                    enabled,
+                    health: health,
+                    calendar: calendar,
+                    calendarEnabled: calendarContextEnabled,
+                    sleepGoalHours: sleepGoalHours,
+                    wakeLeadMinutes: wakeLeadMinutes,
+                    defaultWakeMinutes: defaultWakeMinutes,
+                    bedtimeReminders: bedtimeRemindersEnabled
+                )
+                sleepPlanActive = isActive
+            } catch {
+                sleepPlanActive = false
+                presentAlert(title: "Wecker konnte nicht gestellt werden", message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func refreshSleepAlarmsIfActive() {
+        guard sleepPlanActive, !isUpdatingSleepAlarm else { return }
+        isUpdatingSleepAlarm = true
+        Task { @MainActor in
+            defer { isUpdatingSleepAlarm = false }
+            do {
+                let remainsActive = try await SleepPlanPreferences.refreshActiveAlarms(
+                    health: health,
+                    calendar: calendar,
+                    calendarEnabled: calendarContextEnabled,
+                    sleepGoalHours: sleepGoalHours,
+                    wakeLeadMinutes: wakeLeadMinutes,
+                    defaultWakeMinutes: defaultWakeMinutes,
+                    bedtimeReminders: bedtimeRemindersEnabled
+                )
+                sleepPlanActive = remainsActive
+            } catch {
+                presentAlert(title: "Wecker konnte nicht aktualisiert werden", message: error.localizedDescription)
+            }
         }
     }
 
@@ -564,6 +669,7 @@ private struct SettingsCategoryView: View {
         Task {
             do {
                 try await HealthAccessManager.shared.requestReadAccess()
+                await syncHealthProfile()
                 presentAlert(
                     title: "Apple Health",
                     message: "Die Anfrage wurde abgeschlossen. Einzelne Datenfreigaben verwaltest du in der Health-App."
@@ -576,14 +682,91 @@ private struct SettingsCategoryView: View {
     }
 }
 
+private struct AppIconGalleryView: View {
+    @State private var selectedIconName: String? = "SenseRed"
+    @State private var errorMessage: String?
+
+    private let columns = [GridItem(.adaptive(minimum: 132), spacing: 16)]
+
+    var body: some View {
+        Form {
+            Section {
+                LazyVGrid(columns: columns, spacing: 18) {
+                    iconTile(title: "Weiß", iconName: nil, previewName: "AppIconPreviewWhite")
+                    iconTile(title: "Rot", iconName: "SenseRed", previewName: "AppIconPreviewRed")
+                }
+                .padding(.vertical, 8)
+            } header: {
+                Text("App-Icon")
+            } footer: {
+                if let errorMessage {
+                    Text(errorMessage)
+                }
+            }
+        }
+        .navigationTitle(SenseLanguage.text("App-Icon"))
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .tint(SensePalette.accent)
+        .task {
+            #if os(iOS)
+            selectedIconName = UIApplication.shared.alternateIconName
+            #endif
+        }
+    }
+
+    private func iconTile(title: String, iconName: String?, previewName: String) -> some View {
+        let isSelected = selectedIconName == iconName
+        return Button {
+            #if os(iOS)
+            guard UIApplication.shared.supportsAlternateIcons else { return }
+            UIApplication.shared.setAlternateIconName(iconName) { error in
+                if let error {
+                    errorMessage = error.localizedDescription
+                } else {
+                    selectedIconName = iconName
+                    errorMessage = nil
+                }
+            }
+            #endif
+        } label: {
+            VStack(spacing: 10) {
+                Image(previewName)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 88, height: 88)
+                    .background(.black, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                Text(SenseLanguage.text(title))
+                    .font(.body)
+                    .foregroundStyle(.primary)
+                if isSelected {
+                    Label(SenseLanguage.text("Ausgewählt"), systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(SensePalette.accent)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(12)
+            .background(.background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(isSelected ? SensePalette.accent : SensePalette.separator.opacity(0.35), lineWidth: isSelected ? 2 : 1)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
 extension View {
     func settingsSheet(isPresented: Binding<Bool>) -> some View {
         sheet(isPresented: isPresented) {
             SettingsView()
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
-                .presentationCornerRadius(30)
-                .presentationBackground(SensePalette.background)
+                .presentationBackground(.regularMaterial)
         }
     }
 }

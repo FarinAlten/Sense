@@ -1,1 +1,2 @@
 "NSAlarmKitUsageDescription" = "Sense configura alarmas según el plan de sueño que confirmes y suena a la hora prevista para despertarte.";
+"NSHealthUpdateUsageDescription" = "Sense guarda en Apple Health el agua registrada desde el widget de la pantalla bloqueada.";

@@ -32,71 +32,30 @@ enum SenseReleaseHistory {
         )
     ]
 
-    static var latest: SenseRelease { releases[0] }
-}
-
-struct WhatsNewView: View {
-    @Environment(\.dismiss) private var dismiss
-    let release: SenseRelease
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 28, weight: .medium))
-                            .foregroundStyle(SensePalette.accent)
-                        Text(SenseLanguage.text("Neu in Sense"))
-                            .font(.largeTitle.weight(.semibold))
-                        Text("Sense · \(SenseLanguage.text("Version")) \(release.version)")
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-
-                    ReleaseNoteContent(release: release)
-
-                    Button {
-                        dismiss()
-                    } label: {
-                        Text(SenseLanguage.text("Weiter"))
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.teslaPrimary)
-                    .padding(.top, 4)
-                }
-                .padding(24)
-                .frame(maxWidth: 600, alignment: .leading)
-                .frame(maxWidth: .infinity)
-            }
-            .background(SensePalette.background)
-            .toolbar(.hidden, for: .navigationBar)
-        }
-        .tint(SensePalette.accent)
-    }
 }
 
 struct VersionHistoryContent: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ForEach(SenseReleaseHistory.releases) { release in
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Sense · \(SenseLanguage.text("Version")) \(release.version)")
-                            .font(.headline.monospacedDigit())
-                        Spacer()
-                        if release.version == SenseReleaseHistory.currentVersion {
-                            Text(SenseLanguage.text("Aktuell"))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(SensePalette.accent)
-                        }
+        LabeledContent(
+            SenseLanguage.text("Version"),
+            value: "\(SenseReleaseHistory.currentVersion) (\(SenseReleaseHistory.currentBuild))"
+        )
+
+        ForEach(SenseReleaseHistory.releases) { release in
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Sense · \(SenseLanguage.text("Version")) \(release.version)")
+                        .font(.headline.monospacedDigit())
+                    Spacer()
+                    if release.version == SenseReleaseHistory.currentVersion {
+                        Text(SenseLanguage.text("Aktuell"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(SensePalette.accent)
                     }
-                    ReleaseNoteContent(release: release)
                 }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .healthPanel()
+                ReleaseNoteContent(release: release)
             }
+            .padding(.vertical, 8)
         }
     }
 }

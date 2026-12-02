@@ -1,7 +1,11 @@
 import SwiftUI
+#if os(iOS)
 import UIKit
+#endif
 import UserNotifications
+#if os(iOS) && canImport(AlarmKit)
 import AlarmKit
+#endif
 
 struct SleepPlanNight: Identifiable {
     let date: Date
@@ -91,57 +95,150 @@ enum SleepPlanBuilder {
     }
 }
 
+enum SleepPlanPreferences {
+    private static let wakeOverridesKey = "healthy.sleepPlanWakeTimeOverrides"
+    private static let disabledNightsKey = "healthy.sleepPlanDisabledNights"
+
+    static func dateKey(for date: Date) -> String {
+        String(Int(Calendar.current.startOfDay(for: date).timeIntervalSince1970))
+    }
+
+    static func isAlarmEnabled(for night: SleepPlanNight) -> Bool {
+        let disabled = Set(UserDefaults.standard.stringArray(forKey: disabledNightsKey) ?? [])
+        return !disabled.contains(dateKey(for: night.date))
+    }
+
+    static func setAlarmEnabled(_ isEnabled: Bool, for night: SleepPlanNight) {
+        let key = dateKey(for: night.date)
+        var disabled = Set(UserDefaults.standard.stringArray(forKey: disabledNightsKey) ?? [])
+        if isEnabled { disabled.remove(key) }
+        else { disabled.insert(key) }
+        UserDefaults.standard.set(Array(disabled), forKey: disabledNightsKey)
+    }
+
+    static func setWakeTime(_ wakeTime: Date, for night: SleepPlanNight) {
+        let components = Calendar.current.dateComponents([.hour, .minute], from: wakeTime)
+        let minutes = (components.hour ?? 7) * 60 + (components.minute ?? 0)
+        var overrides = UserDefaults.standard.dictionary(forKey: wakeOverridesKey) as? [String: Int] ?? [:]
+        overrides[dateKey(for: night.date)] = minutes
+        UserDefaults.standard.set(overrides, forKey: wakeOverridesKey)
+    }
+
+    static func applyingOverrides(to plan: [SleepPlanNight]) -> [SleepPlanNight] {
+        let overrides = UserDefaults.standard.dictionary(forKey: wakeOverridesKey) as? [String: Int] ?? [:]
+        return plan.map { night in
+            guard let minutes = overrides[dateKey(for: night.date)] else { return night }
+            let calendar = Calendar.current
+            let wakeTime = calendar.date(
+                bySettingHour: minutes / 60,
+                minute: minutes % 60,
+                second: 0,
+                of: night.wakeTime
+            ) ?? night.wakeTime
+            let shift = wakeTime.timeIntervalSince(night.wakeTime)
+            let bedtime = night.bedtime.addingTimeInterval(shift)
+            return SleepPlanNight(
+                date: night.date,
+                bedtime: bedtime,
+                wakeTime: wakeTime,
+                sleepOpportunityHours: night.sleepOpportunityHours,
+                eventTitle: night.eventTitle,
+                recoveryExtensionMinutes: night.recoveryExtensionMinutes
+            )
+        }
+    }
+
+    @MainActor
+    static func setGlobalAlarmEnabled(
+        _ isEnabled: Bool,
+        health: HealthAccessManager,
+        calendar: CalendarAccessManager,
+        calendarEnabled: Bool,
+        sleepGoalHours: Double,
+        wakeLeadMinutes: Int,
+        defaultWakeMinutes: Int,
+        bedtimeReminders: Bool
+    ) async throws -> Bool {
+        guard isEnabled else {
+            await SleepAlarmService.deactivate()
+            return false
+        }
+
+        await health.refresh()
+        await health.refreshMetricHistories(for: [.sleep])
+        if calendarEnabled { await calendar.refresh() }
+        let basePlan = SleepPlanBuilder.makePlan(
+            sleepHistory: health.snapshot.history[.sleep] ?? [],
+            events: calendar.events,
+            usesCalendar: calendarEnabled,
+            sleepGoalHours: sleepGoalHours,
+            wakeLeadMinutes: wakeLeadMinutes,
+            defaultWakeMinutes: defaultWakeMinutes
+        )
+        let activeNights = applyingOverrides(to: basePlan).filter(isAlarmEnabled(for:))
+        guard !activeNights.isEmpty else {
+            await SleepAlarmService.deactivate()
+            return false
+        }
+        _ = try await SleepAlarmService.activate(plan: activeNights, bedtimeReminders: bedtimeReminders)
+        return true
+    }
+
+    @MainActor
+    static func refreshActiveAlarms(
+        health: HealthAccessManager,
+        calendar: CalendarAccessManager,
+        calendarEnabled: Bool,
+        sleepGoalHours: Double,
+        wakeLeadMinutes: Int,
+        defaultWakeMinutes: Int,
+        bedtimeReminders: Bool
+    ) async throws -> Bool {
+        guard UserDefaults.standard.bool(forKey: "healthy.sleepPlanActive") else { return false }
+        return try await setGlobalAlarmEnabled(
+            true,
+            health: health,
+            calendar: calendar,
+            calendarEnabled: calendarEnabled,
+            sleepGoalHours: sleepGoalHours,
+            wakeLeadMinutes: wakeLeadMinutes,
+            defaultWakeMinutes: defaultWakeMinutes,
+            bedtimeReminders: bedtimeReminders
+        )
+    }
+}
+
 struct SleepAlarmActivationResult {
     let alarmCount: Int
     let bedtimeReminderCount: Int
     let nextWakeTime: Date?
 }
 
+#if os(iOS) && canImport(AlarmKit)
 nonisolated struct SenseAlarmMetadata: AlarmMetadata { }
+#endif
 
 @MainActor
 enum SleepAlarmService {
+    #if os(iOS) && canImport(AlarmKit)
     private static let planIDsKey = "healthy.alarmKitPlanIDs"
     private static let demoIDKey = "healthy.alarmKitDemoID"
+    private static let alarmManager = AlarmManager.shared
+    #endif
     private static let bedtimeNotificationPrefix = "healthy.sleep-plan-bedtime."
     private static let legacyWakeNotificationPrefix = "healthy.sleep-plan-wake."
     private static let legacyDemoNotificationID = "healthy.sleep-plan-demo"
-    private static let alarmManager = AlarmManager.shared
 
-    static func scheduleDemoAlarm() async throws -> UUID {
-        try await requestAlarmAuthorization()
-        await cancelDemoAlarm()
-        let id = UUID()
-        UserDefaults.standard.set(id.uuidString, forKey: demoIDKey)
-        do {
-            try await scheduleAlarm(id: id, at: Date.now.addingTimeInterval(10), titleKey: "Wecker-Demo")
-        } catch {
-            UserDefaults.standard.removeObject(forKey: demoIDKey)
-            throw error
-        }
-        return id
-    }
-
-    static func cancelDemoAlarm() async {
-        guard let idString = UserDefaults.standard.string(forKey: demoIDKey),
-              let id = UUID(uuidString: idString)
-        else { return }
-        cancelAlarm(id: id)
-        UserDefaults.standard.removeObject(forKey: demoIDKey)
-    }
-
-    static func demoAlarmID() -> UUID? {
-        guard let value = UserDefaults.standard.string(forKey: demoIDKey) else { return nil }
-        return UUID(uuidString: value)
-    }
-
-    static func planAlarmIDs() -> Set<UUID> { Set(loadPlanIDs()) }
-
-    static func clearDemoAlarmID() {
-        UserDefaults.standard.removeObject(forKey: demoIDKey)
+    static func planAlarmIDs() -> Set<UUID> {
+        #if os(iOS) && canImport(AlarmKit)
+        Set(loadPlanIDs())
+        #else
+        []
+        #endif
     }
 
     static func activate(plan: [SleepPlanNight], bedtimeReminders: Bool) async throws -> SleepAlarmActivationResult {
+        #if os(iOS) && canImport(AlarmKit)
         let wakeNights = plan.filter { $0.wakeTime > .now }
         guard let nextNight = wakeNights.first else { throw SleepAlarmError.noFutureAlarms }
         try await requestAlarmAuthorization()
@@ -176,16 +273,28 @@ enum SleepAlarmService {
             bedtimeReminderCount: reminderCount,
             nextWakeTime: nextNight.wakeTime
         )
+        #else
+        throw SleepAlarmError.unsupported
+        #endif
     }
 
     static func deactivate() async {
+        #if os(iOS) && canImport(AlarmKit)
         cancelPlanAlarms()
+        #endif
         await removeLegacyWakeNotifications()
         await removeBedtimeNotifications()
         UserDefaults.standard.set(false, forKey: "healthy.sleepPlanActive")
     }
 
     static func removeLegacyWakeNotifications() async {
+        #if os(iOS) && canImport(AlarmKit)
+        if let idString = UserDefaults.standard.string(forKey: demoIDKey),
+           let id = UUID(uuidString: idString) {
+            cancelAlarm(id: id)
+        }
+        UserDefaults.standard.removeObject(forKey: demoIDKey)
+        #endif
         let center = UNUserNotificationCenter.current()
         let oldIdentifiers = await center.pendingNotificationRequests()
             .filter { $0.identifier.hasPrefix(legacyWakeNotificationPrefix) || $0.identifier == legacyDemoNotificationID }
@@ -197,6 +306,7 @@ enum SleepAlarmService {
         center.removeDeliveredNotifications(withIdentifiers: deliveredIdentifiers)
     }
 
+    #if os(iOS) && canImport(AlarmKit)
     static func currentAlarms() -> [Alarm] {
         (try? alarmManager.alarms) ?? []
     }
@@ -259,6 +369,9 @@ enum SleepAlarmService {
             try? alarmManager.stop(id: id)
         }
     }
+    #else
+    static func scheduledAlarmCount() -> Int { 0 }
+    #endif
 
     private static func scheduleBedtimeNotifications(for plan: [SleepPlanNight]) async -> Int {
         let center = UNUserNotificationCenter.current()
@@ -314,6 +427,7 @@ private enum SleepAlarmError: LocalizedError {
     case schedulingFailed
     case noFutureAlarms
     case alarmLimitReached
+    case unsupported
 
     var errorDescription: String? {
         switch self {
@@ -321,11 +435,13 @@ private enum SleepAlarmError: LocalizedError {
         case .schedulingFailed: SenseLanguage.text("Der Wecker konnte nicht gestellt werden. Bitte versuche es erneut.")
         case .noFutureAlarms: SenseLanguage.text("Für diesen Plan gibt es keine zukünftigen Weckzeiten.")
         case .alarmLimitReached: SenseLanguage.text("Es konnten nicht alle Wecker gestellt werden. Entferne einige Wecker und versuche es erneut.")
+        case .unsupported: SenseLanguage.text("Wecker sind auf diesem Gerät nicht verfügbar.")
         }
     }
 }
 
 struct SleepPlanCard: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(HealthAccessManager.self) private var health
     @Environment(CalendarAccessManager.self) private var calendar
     @AppStorage("healthy.calendarContextEnabled") private var calendarEnabled = false
@@ -335,39 +451,48 @@ struct SleepPlanCard: View {
     @State private var isShowingPlan = false
 
     private var plan: [SleepPlanNight] {
-        SleepPlanBuilder.makePlan(
+        SleepPlanPreferences.applyingOverrides(to: SleepPlanBuilder.makePlan(
             sleepHistory: health.snapshot.history[.sleep] ?? [],
             events: calendar.events,
             usesCalendar: calendarEnabled,
             sleepGoalHours: sleepGoalHours,
             wakeLeadMinutes: wakeLeadMinutes,
             defaultWakeMinutes: defaultWakeMinutes
-        )
+        ))
     }
 
     var body: some View {
         if let nextNight = plan.first {
             Button { isShowingPlan = true } label: {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Label("Schlafplan", systemImage: "bed.double.fill")
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Text("7 Nächte")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
+                VStack(alignment: .center, spacing: 14) {
+                    ZStack {
+                        HStack(spacing: 8) {
+                            Image(systemName: "bed.double.fill")
+                                .foregroundStyle(SensePalette.accent)
+                            Text("Schlafplan")
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                        }
+                        HStack(spacing: 5) {
+                            Spacer(minLength: 0)
+                            Text("7 Nächte")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(SensePalette.accent.opacity(0.8))
+                        }
                     }
 
-                    HStack(alignment: .firstTextBaseline, spacing: 22) {
-                        planTime(nextNight.bedtimeHasPassed ? "Bettzeit" : "Heute ins Bett", time: nextNight.bedtime, symbol: "moon")
+                    HStack(alignment: .firstTextBaseline, spacing: 16) {
+                        planTime(nextNight.bedtimeHasPassed ? "Bettzeit" : "Heute ins Bett", time: nextNight.bedtime, symbol: "moon", trailing: false)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         let wakeDay = Calendar.current.startOfDay(for: nextNight.wakeTime)
                         let today = Calendar.current.startOfDay(for: .now)
-                        planTime(wakeDay == today ? "Heute aufstehen" : "Morgen aufstehen", time: nextNight.wakeTime, symbol: "sunrise")
+                        planTime(wakeDay == today ? "Heute aufstehen" : "Morgen aufstehen", time: nextNight.wakeTime, symbol: "sunrise", trailing: true)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
                     }
+                    .frame(maxWidth: .infinity)
 
                     if nextNight.bedtimeHasPassed {
                         Text("Die empfohlene Bettzeit ist vorbei. Der Wecker berücksichtigt weiterhin deinen nächsten Termin.")
@@ -376,19 +501,24 @@ struct SleepPlanCard: View {
                     }
 
                     HStack(spacing: 6) {
-                        Text("\(nextNight.sleepOpportunityHours.formatted(.number.locale(SenseLanguage.locale).precision(.fractionLength(1)))) \(SenseLanguage.text("Std.")) \(SenseLanguage.text("Schlafgelegenheit"))")
+                        Spacer(minLength: 0)
+                        Text("\(SenseLanguage.sleepDuration(nextNight.sleepOpportunityHours)) \(SenseLanguage.text("Schlafgelegenheit"))")
                         if nextNight.recoveryExtensionMinutes > 0 {
                             Text("· +\(nextNight.recoveryExtensionMinutes) \(SenseLanguage.text("Min.")) \(SenseLanguage.text("Erholung"))")
                         }
+                        Spacer(minLength: 0)
                     }
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .healthCard()
+                .frame(maxWidth: .infinity, alignment: .center)
+                .multilineTextAlignment(.center)
+                .senseGlassCard()
                 .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: nextNight.bedtime)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: nextNight.wakeTime)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.sensePress)
             .sheet(isPresented: $isShowingPlan) {
                 SleepPlanView()
                     .presentationDetents([.large])
@@ -400,20 +530,113 @@ struct SleepPlanCard: View {
         }
     }
 
-    private func planTime(_ title: String, time: Date, symbol: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(title, systemImage: symbol)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    private func planTime(_ title: String, time: Date, symbol: String, trailing: Bool) -> some View {
+        VStack(alignment: trailing ? .trailing : .leading, spacing: 4) {
+            Label {
+                Text(title).foregroundStyle(.secondary)
+            } icon: {
+                Image(systemName: symbol).foregroundStyle(SensePalette.accent)
+            }
+            .font(.caption)
+            .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
             Text(SenseLanguage.time(time))
                 .font(.system(.title3, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(.primary)
+                .contentTransition(reduceMotion ? .identity : .numericText())
+                .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
         }
     }
 }
 
-private struct SleepPlanView: View {
+struct SleepPlanView: View {
+    @Environment(HealthAccessManager.self) private var health
+    @Environment(CalendarAccessManager.self) private var calendar
+
+    @AppStorage("healthy.calendarContextEnabled") private var calendarEnabled = false
+    @AppStorage("healthy.sleepGoalHours") private var sleepGoalHours = 8.0
+    @AppStorage("healthy.wakeLeadMinutes") private var wakeLeadMinutes = 120
+    @AppStorage("healthy.defaultWakeTimeMinutes") private var defaultWakeMinutes = 450
+    @State private var selectedNight: SleepPlanNight?
+
+    private var plan: [SleepPlanNight] {
+        SleepPlanPreferences.applyingOverrides(to: SleepPlanBuilder.makePlan(
+            sleepHistory: health.snapshot.history[.sleep] ?? [],
+            events: calendar.events,
+            usesCalendar: calendarEnabled,
+            sleepGoalHours: sleepGoalHours,
+            wakeLeadMinutes: wakeLeadMinutes,
+            defaultWakeMinutes: defaultWakeMinutes
+        ))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(plan.prefix(7)) { night in
+                        Button { selectedNight = night } label: {
+                            nightRow(night)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(SenseLanguage.text("Weckzeit und Wecker für diesen Tag bearbeiten"))
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+                .padding(.bottom, 24)
+                .frame(maxWidth: 680)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
+            .background { TodayNatureBackdrop() }
+            #if os(iOS)
+            .toolbar(.hidden, for: .navigationBar)
+            #endif
+        }
+        .tint(SensePalette.accent)
+        .sheet(item: $selectedNight) { night in
+            SleepAlarmDayEditor(night: night)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+                .presentationBackground(.regularMaterial)
+        }
+        .task {
+            await health.refresh()
+            await health.refreshMetricHistories(for: [.sleep])
+            if calendarEnabled { await calendar.refresh() }
+            await SleepAlarmService.removeLegacyWakeNotifications()
+        }
+    }
+
+    private func nightRow(_ night: SleepPlanNight) -> some View {
+        let enabled = SleepPlanPreferences.isAlarmEnabled(for: night)
+        return HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(night.wakeTime.formatted(.dateTime.weekday(.wide).day().month(.abbreviated).locale(SenseLanguage.locale)))
+                    .font(.body.weight(.medium))
+                Label(enabled ? "Wecker" : "Deaktiviert", systemImage: enabled ? "alarm" : "alarm.waves.left.and.right")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(SenseLanguage.time(night.wakeTime))
+                .font(.system(.title2, weight: .medium).monospacedDigit())
+                .foregroundStyle(enabled ? SensePalette.accent : Color.secondary)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(15)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .healthPanel(cornerRadius: 18)
+    }
+}
+
+private struct SleepAlarmDayEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(HealthAccessManager.self) private var health
     @Environment(CalendarAccessManager.self) private var calendar
@@ -425,264 +648,79 @@ private struct SleepPlanView: View {
     @AppStorage("healthy.sleepBedtimeReminderEnabled") private var bedtimeRemindersEnabled = true
     @AppStorage("healthy.sleepPlanActive") private var sleepPlanActive = false
 
-    @State private var isScheduling = false
-    @State private var showingError = false
+    let night: SleepPlanNight
+    @State private var wakeTime: Date
+    @State private var alarmEnabled: Bool
+    @State private var isShowingError = false
     @State private var errorMessage = ""
-    @State private var statusMessage: String?
-    @State private var trackedAlarmCount = 0
-    @State private var isDemoAlarmScheduled = false
-    @State private var isDemoAlarmRinging = false
 
-    private var plan: [SleepPlanNight] {
-        SleepPlanBuilder.makePlan(
-            sleepHistory: health.snapshot.history[.sleep] ?? [],
-            events: calendar.events,
-            usesCalendar: calendarEnabled,
-            sleepGoalHours: sleepGoalHours,
-            wakeLeadMinutes: wakeLeadMinutes,
-            defaultWakeMinutes: defaultWakeMinutes
-        )
-    }
-
-    private var recentSleepAverage: Double? {
-        let today = Calendar.current.startOfDay(for: .now)
-        let start = Calendar.current.date(byAdding: .day, value: -6, to: today) ?? .distantPast
-        let values = (health.snapshot.history[.sleep] ?? []).filter { $0.date >= start && $0.date <= today }
-        guard !values.isEmpty else { return nil }
-        return values.reduce(0) { $0 + $1.value } / Double(values.count)
+    init(night: SleepPlanNight) {
+        self.night = night
+        _wakeTime = State(initialValue: night.wakeTime)
+        _alarmEnabled = State(initialValue: SleepPlanPreferences.isAlarmEnabled(for: night))
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("SCHLAF").font(.caption.weight(.semibold)).tracking(1.4).foregroundStyle(SensePalette.accent)
-                        Text("Dein Wochenplan").font(.largeTitle.weight(.semibold))
-                    }
-                    Spacer()
-                    TeslaIconButton(symbol: "xmark", label: "Schließen") { dismiss() }
-                }
-
-                summaryCard
-                ForEach(plan) { night in nightRow(night) }
-
-                TeslaToggleRow(
-                    title: "30-Minuten-Erinnerung",
-                    detail: "Vor deiner empfohlenen Bettzeit",
-                    isOn: $bedtimeRemindersEnabled
-                )
-                .padding(16)
-                .healthPanel()
-
-                Button(action: activatePlan) {
-                    HStack(spacing: 9) {
-                        if isScheduling { ProgressView().tint(.white) }
-                        Text(sleepPlanActive ? "Wecker aktualisieren" : "Plan übernehmen & Wecker stellen")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                    }
-                }
-                .buttonStyle(.teslaPrimary)
-                .disabled(isScheduling || plan.isEmpty)
-
-                Button(action: toggleDemoAlarm) {
-                    Label {
-                        Text(SenseLanguage.text(isDemoAlarmRinging ? "Testwecker stoppen" : (isDemoAlarmScheduled ? "Testwecker abbrechen" : "Wecker in 10 Sekunden testen")))
-                            .frame(maxWidth: .infinity)
-                    } icon: {
-                        Image(systemName: isDemoAlarmRinging ? "stop.circle" : (isDemoAlarmScheduled ? "xmark.circle" : "bell.badge"))
-                    }
-                }
-                .buttonStyle(.teslaSecondary)
-                .disabled(isScheduling)
-
-                if sleepPlanActive {
-                    Button("Wecker deaktivieren", role: .destructive) { deactivatePlan() }
-                        .font(.subheadline.weight(.medium))
+        NavigationStack {
+            Form {
+                Section("Weckzeit") {
+                    DatePicker("Uhrzeit", selection: $wakeTime, displayedComponents: .hourAndMinute)
+                        #if os(iOS)
+                        .datePickerStyle(.wheel)
+                        #else
+                        .datePickerStyle(.compact)
+                        #endif
+                        .labelsHidden()
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
                 }
-
-                if let statusMessage {
-                    Text(statusMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
+                Section {
+                    Toggle("Wecker für diesen Tag", isOn: $alarmEnabled)
+                        .tint(SensePalette.accent)
                 }
-
-                Text("Der Wecker wird direkt von iOS gestellt und klingelt auch bei gesperrtem iPhone. Bettzeiterinnerungen kommen als Mitteilungen.")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Text("Der Plan ist eine Orientierung und nutzt die verfügbaren Schlafmessungen sowie deine Termine.")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, alignment: .center)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 18)
-            .padding(.bottom, 32)
-            .frame(maxWidth: 680)
-            .frame(maxWidth: .infinity)
-        }
-        .background(SensePalette.background)
-        .toolbar(.hidden, for: .navigationBar)
-        .task {
-            await health.refresh()
-            if calendarEnabled { await calendar.refresh() }
-            await SleepAlarmService.removeLegacyWakeNotifications()
-            updateAlarmState(SleepAlarmService.currentAlarms())
-            for await alarms in AlarmManager.shared.alarmUpdates {
-                guard !Task.isCancelled else { break }
-                updateAlarmState(alarms)
+            .navigationTitle(night.wakeTime.formatted(.dateTime.weekday(.wide).day().month(.abbreviated).locale(SenseLanguage.locale)))
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Abbrechen") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Sichern", action: save)
+                        .tint(SensePalette.accent)
+                }
             }
         }
-        .alert(SenseLanguage.text("Wecker konnte nicht gestellt werden"), isPresented: $showingError) {
-            Button("Einstellungen öffnen") {
-                guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-                UIApplication.shared.open(url)
-            }
+        .tint(SensePalette.accent)
+        .alert(SenseLanguage.text("Wecker konnte nicht gestellt werden"), isPresented: $isShowingError) {
             Button("OK", role: .cancel) { }
         } message: {
             Text(SenseLanguage.text(errorMessage))
         }
     }
 
-    private var summaryCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Schlafziel").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-                Spacer()
-                Text("\(sleepGoalHours.formatted(.number.locale(SenseLanguage.locale).precision(.fractionLength(1)))) \(SenseLanguage.text("Std."))")
-                    .font(.title3.weight(.semibold).monospacedDigit())
-            }
-            if let recentSleepAverage {
-                Text("Ø \(recentSleepAverage.formatted(.number.locale(SenseLanguage.locale).precision(.fractionLength(1)))) \(SenseLanguage.text("Std. in den letzten Nächten"))")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("Noch keine Schlafmessungen für einen persönlichen Rückblick.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(16)
-        .healthPanel()
-    }
-
-    private func nightRow(_ night: SleepPlanNight) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(night.wakeTime.formatted(.dateTime.weekday(.wide).day().month(.abbreviated).locale(SenseLanguage.locale)))
-                    .font(.headline)
-                Spacer()
-                if night.recoveryExtensionMinutes > 0 {
-                    Text("+30 Min.")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(SensePalette.accent)
-                }
-            }
-            HStack(alignment: .top, spacing: 16) {
-                planTime("Ins Bett", time: night.bedtime, symbol: "moon")
-                planTime("Aufstehen", time: night.wakeTime, symbol: "sunrise")
-                Spacer(minLength: 0)
-            }
-            if let eventTitle = night.eventTitle {
-                Label(eventTitle, systemImage: "calendar")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            if night.bedtimeHasPassed {
-                Text("Bettzeit bereits vorbei")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(15)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .healthPanel()
-    }
-
-    private func planTime(_ title: String, time: Date, symbol: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(title, systemImage: symbol).font(.caption).foregroundStyle(.secondary)
-            Text(SenseLanguage.time(time))
-                .font(.system(.title3, weight: .medium))
-                .monospacedDigit()
-        }
-    }
-
-    private func activatePlan() {
-        guard !isScheduling else { return }
-        isScheduling = true
-        statusMessage = nil
-        Task { @MainActor in
-            defer { isScheduling = false }
-            do {
-                let result = try await SleepAlarmService.activate(plan: plan, bedtimeReminders: bedtimeRemindersEnabled)
-                trackedAlarmCount = result.alarmCount
-                sleepPlanActive = true
-                if bedtimeRemindersEnabled && result.bedtimeReminderCount == 0 {
-                    statusMessage = SenseLanguage.text("Schlafplan-Wecker gestellt. Bettzeiterinnerungen sind in den iPhone-Einstellungen nicht erlaubt.")
-                } else {
-                    statusMessage = SenseLanguage.text("Schlafplan-Wecker für die nächsten Nächte gestellt.")
-                }
-            } catch {
-                errorMessage = error.localizedDescription
-                showingError = true
-            }
-        }
-    }
-
-    private func toggleDemoAlarm() {
-        if isDemoAlarmScheduled || isDemoAlarmRinging {
-            let wasRinging = isDemoAlarmRinging
-            Task { @MainActor in await SleepAlarmService.cancelDemoAlarm() }
-            isDemoAlarmScheduled = false
-            isDemoAlarmRinging = false
-            statusMessage = SenseLanguage.text(wasRinging ? "Testwecker gestoppt." : "Testwecker abgebrochen.")
-            return
-        }
-
+    private func save() {
+        SleepPlanPreferences.setWakeTime(wakeTime, for: night)
+        SleepPlanPreferences.setAlarmEnabled(alarmEnabled, for: night)
+        dismiss()
+        guard sleepPlanActive else { return }
         Task { @MainActor in
             do {
-                _ = try await SleepAlarmService.scheduleDemoAlarm()
-                isDemoAlarmScheduled = true
-                statusMessage = SenseLanguage.text("Testwecker klingelt in 10 Sekunden.")
+                let remainsActive = try await SleepPlanPreferences.refreshActiveAlarms(
+                    health: health,
+                    calendar: calendar,
+                    calendarEnabled: calendarEnabled,
+                    sleepGoalHours: sleepGoalHours,
+                    wakeLeadMinutes: wakeLeadMinutes,
+                    defaultWakeMinutes: defaultWakeMinutes,
+                    bedtimeReminders: bedtimeRemindersEnabled
+                )
+                sleepPlanActive = remainsActive
             } catch {
                 errorMessage = error.localizedDescription
-                showingError = true
+                isShowingError = true
             }
-        }
-    }
-
-    private func deactivatePlan() {
-        Task { @MainActor in
-            await SleepAlarmService.deactivate()
-            trackedAlarmCount = 0
-            sleepPlanActive = false
-            statusMessage = "Weck- und Bettzeithinweise deaktiviert."
-        }
-    }
-
-    private func updateAlarmState(_ alarms: [Alarm]) {
-        let planIDs = SleepAlarmService.planAlarmIDs()
-        trackedAlarmCount = alarms.filter { planIDs.contains($0.id) }.count
-        sleepPlanActive = trackedAlarmCount > 0
-
-        if let demoID = SleepAlarmService.demoAlarmID(), let alarm = alarms.first(where: { $0.id == demoID }) {
-            isDemoAlarmScheduled = true
-            isDemoAlarmRinging = alarm.state == .alerting
-        } else {
-            if isDemoAlarmRinging {
-                statusMessage = SenseLanguage.text("Testwecker gestoppt.")
-            }
-            isDemoAlarmScheduled = false
-            isDemoAlarmRinging = false
-            SleepAlarmService.clearDemoAlarmID()
         }
     }
 }

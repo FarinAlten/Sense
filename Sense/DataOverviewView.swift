@@ -42,70 +42,105 @@ enum HealthDataRange: String, CaseIterable, Identifiable {
     case day = "Tag"
     case week = "Woche"
     case month = "Monat"
-    case sixMonths = "6 Monate"
 
     var id: String { rawValue }
     var label: String { SenseLanguage.text(rawValue) }
-    var days: Int {
+    func interval(containing date: Date, calendar: Calendar = .current) -> DateInterval {
+        let day = calendar.startOfDay(for: date)
         switch self {
-        case .day: 1
-        case .week: 7
-        case .month: 30
-        case .sixMonths: 180
+        case .day:
+            return DateInterval(start: day, end: calendar.date(byAdding: .day, value: 1, to: day) ?? day)
+        case .week:
+            return calendar.dateInterval(of: .weekOfYear, for: date)
+                ?? DateInterval(start: day, end: calendar.date(byAdding: .day, value: 7, to: day) ?? day)
+        case .month:
+            return calendar.dateInterval(of: .month, for: date)
+                ?? DateInterval(start: day, end: calendar.date(byAdding: .month, value: 1, to: day) ?? day)
         }
     }
-    var periodLabel: String {
+
+    func shifted(_ date: Date, direction: Int, calendar: Calendar = .current) -> Date {
+        let component: Calendar.Component
+        let amount: Int
+        let baseDate: Date
         switch self {
-        case .day: SenseLanguage.text("Heute")
-        case .week: SenseLanguage.text("Diese Woche")
-        case .month: SenseLanguage.text("Dieser Monat")
-        case .sixMonths: SenseLanguage.text("Letzte 6 Monate")
+        case .day:
+            component = .day; amount = 1; baseDate = date
+        case .week:
+            component = .weekOfYear; amount = 1; baseDate = date
+        case .month:
+            component = .month; amount = 1; baseDate = calendar.dateInterval(of: .month, for: date)?.start ?? date
         }
+        let value = calendar.date(byAdding: component, value: direction * amount, to: baseDate) ?? baseDate
+        return min(calendar.startOfDay(for: value), calendar.startOfDay(for: .now))
     }
-    var startDate: Date {
-        let today = Calendar.current.startOfDay(for: .now)
-        return Calendar.current.date(byAdding: .day, value: -(days - 1), to: today) ?? today
-    }
-    var sleepStartDate: Date {
-        guard self == .day else { return startDate }
-        return Calendar.current.date(byAdding: .day, value: -1, to: startDate) ?? startDate
+
+    func title(for date: Date, locale: Locale = SenseLanguage.locale, calendar: Calendar = .current) -> String {
+        let interval = interval(containing: date, calendar: calendar)
+        switch self {
+        case .day:
+            return date.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(locale))
+        case .week:
+            let last = calendar.date(byAdding: .day, value: -1, to: interval.end) ?? interval.end
+            let left = interval.start.formatted(.dateTime.day().month(.abbreviated).locale(locale))
+            let right = last.formatted(.dateTime.day().month(.abbreviated).year().locale(locale))
+            return "\(left) – \(right)"
+        case .month:
+            return date.formatted(.dateTime.month(.wide).year().locale(locale))
+        }
     }
 }
 
 struct DataOverviewView: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(HealthAccessManager.self) private var health
     @AppStorage("healthy.profileGender") private var profileGender = "unspecified"
     let isActive: Bool
     @AppStorage("healthy.dataRange") private var selectedRange = HealthDataRange.week.rawValue
+    @AppStorage("healthy.selectedDataDate") private var selectedDataDate = Date.now.timeIntervalSince1970
     @State private var selectedCategory: HealthCategory?
     @State private var isShowingSettings = false
 
     var body: some View {
         NavigationStack {
             ZStack {
-                SensePalette.background.ignoresSafeArea()
+                TodayNatureBackdrop()
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 22) {
-                        rangePicker
+                        HealthDataRangePicker(selection: $selectedRange)
+                        HealthDataPeriodNavigator(selection: $selectedRange, date: selectedDateBinding)
                         if health.isLoadingCatalog { catalogLoading }
                         favoritesSection
                         categorySection
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 12)
-                    .padding(.bottom, 112)
-                    .frame(maxWidth: 680)
+                    .padding(.bottom, horizontalSizeClass == .regular ? 24 : 112)
+                    .frame(maxWidth: horizontalSizeClass == .regular ? 820 : 680)
                     .frame(maxWidth: .infinity)
                 }
+                .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: selectedRange)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: selectedDataDate)
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .scrollEdgeEffectStyle(.soft, for: .bottom)
             }
-            .navigationDestination(item: $selectedCategory) { category in
-                HealthCategoryDetailView(category: category)
+            .sheet(item: $selectedCategory) { category in
+                NavigationStack {
+                    HealthCategoryDetailView(category: category)
+                }
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(.regularMaterial)
             }
             .settingsSheet(isPresented: $isShowingSettings)
             .navigationTitle("Übersicht")
+            #if os(iOS)
             .navigationBarTitleDisplayMode(.large)
+            #endif
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .primaryAction) {
                     SettingsGlassButton(inToolbar: true) { isShowingSettings = true }
                 }
             }
@@ -113,13 +148,18 @@ struct DataOverviewView: View {
         .tint(SensePalette.accent)
         .task(id: isActive) {
             guard isActive else { return }
+            if HealthDataRange(rawValue: selectedRange) == nil { selectedRange = HealthDataRange.week.rawValue }
             await health.refresh()
+            await health.refreshMetricHistories(for: [.sleep, .hrv, .steps, .mindfulness, .bodyMass])
             await health.refreshCatalog()
         }
     }
 
-    private var rangePicker: some View {
-        HealthDataRangePicker(selection: $selectedRange)
+    private var selectedDateBinding: Binding<Date> {
+        Binding(
+            get: { Date(timeIntervalSince1970: selectedDataDate) },
+            set: { selectedDataDate = $0.timeIntervalSince1970 }
+        )
     }
 
     private var catalogLoading: some View {
@@ -136,14 +176,11 @@ struct DataOverviewView: View {
     private var favoritesSection: some View {
         VStack(alignment: .leading, spacing: 13) {
             sectionTitle("Favoriten")
-            VStack(spacing: 0) {
-                favoriteRow(.sleep, value: SenseLanguage.sleepDuration(average(.sleep)), unit: "", detail: "Schlafdauer · \(HealthDataRange(rawValue: selectedRange)?.periodLabel ?? HealthDataRange.week.periodLabel)")
-                rowDivider
-                favoriteRow(.heart, value: format(average(.hrv)), unit: "ms", detail: "Herzfrequenzvariabilität · \(HealthDataRange(rawValue: selectedRange)?.periodLabel ?? HealthDataRange.week.periodLabel)")
-                rowDivider
-                favoriteRow(.activity, value: format(average(.steps)), unit: "Schritte", detail: "Pro Tag · \(HealthDataRange(rawValue: selectedRange)?.periodLabel ?? HealthDataRange.week.periodLabel)")
+            VStack(spacing: 10) {
+                favoriteRow(.sleep, value: SenseLanguage.sleepDuration(average(.sleep)), unit: "", detail: "\(SenseLanguage.text("Schlafdauer (Ø)")) · \(activeRange.title(for: selectedDateBinding.wrappedValue))")
+                favoriteRow(.heart, value: format(average(.hrv)), unit: "ms", detail: "\(SenseLanguage.text("Herzfrequenzvariabilität (HRV)")) · \(activeRange.title(for: selectedDateBinding.wrappedValue))")
+                favoriteRow(.activity, value: format(average(.steps)), unit: "Schritte", detail: "\(SenseLanguage.text("Schritte")) · \(activeRange.title(for: selectedDateBinding.wrappedValue))")
             }
-            .healthPanel()
         }
     }
 
@@ -151,15 +188,16 @@ struct DataOverviewView: View {
         Button { selectedCategory = category } label: {
             FavoriteDataRow(category: category, value: value, unit: unit, detail: detail,
                             chart: normalizedHistory(metric(for: category)))
+                .senseGlassCard(cornerRadius: 18)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.sensePress)
     }
 
     private var categorySection: some View {
         VStack(alignment: .leading, spacing: 13) {
             sectionTitle("Kategorien")
-            VStack(spacing: 0) {
-                ForEach(Array(visibleCategories.enumerated()), id: \.element.id) { index, category in
+            VStack(spacing: 10) {
+                ForEach(visibleCategories) { category in
                     Button { selectedCategory = category } label: {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 13) {
@@ -182,19 +220,14 @@ struct DataOverviewView: View {
                                     .padding(.leading, 38)
                             }
                         }
-                        .padding(.horizontal, 15)
-                        .padding(.vertical, 15)
                         .contentShape(Rectangle())
+                        .senseGlassCard(cornerRadius: 18)
                     }
-                    .buttonStyle(.plain)
-                    if index < visibleCategories.count - 1 { rowDivider.padding(.leading, 53) }
+                    .buttonStyle(.sensePress)
                 }
             }
-            .healthPanel()
         }
     }
-
-    private var rowDivider: some View { Rectangle().fill(.primary.opacity(0.1)).frame(height: 0.6) }
 
     private var visibleCategories: [HealthCategory] {
         HealthCategory.allCases.filter { category in
@@ -233,10 +266,11 @@ struct DataOverviewView: View {
 
     private func history(_ metric: HealthMetric) -> [HealthSamplePoint] {
         let all = health.snapshot.history[metric] ?? []
-        let range = HealthDataRange(rawValue: selectedRange) ?? .week
-        let startDate = metric == .sleep ? range.sleepStartDate : range.startDate
-        return all.filter { $0.date >= startDate }
+        let interval = activeRange.interval(containing: selectedDateBinding.wrappedValue)
+        return all.filter { $0.date >= interval.start && $0.date < interval.end }
     }
+
+    private var activeRange: HealthDataRange { HealthDataRange(rawValue: selectedRange) ?? .week }
 
     private func normalizedHistory(_ metric: HealthMetric) -> [CGFloat] {
         history(metric).suffix(12).map { CGFloat($0.value) }
@@ -264,10 +298,17 @@ struct DataOverviewView: View {
         case .heart: return "\(format(average(.hrv))) ms"
         case .activity: return "\(format(average(.steps))) Schritte"
         case .mindfulness: return "\(format(average(.mindfulness))) Min."
-        case .body: return "\(format(health.snapshot.bodyMassKilograms)) kg"
+        case .body:
+            let value = history(.bodyMass).last?.value
+                ?? (Calendar.current.isDateInToday(selectedDateBinding.wrappedValue) ? health.snapshot.bodyMassKilograms : nil)
+            return "\(format(value)) kg"
         case .mobility, .nutrition, .respiratory, .hearing, .reproductive, .vitals, .other:
+            let interval = activeRange.interval(containing: selectedDateBinding.wrappedValue)
             let latest = HealthCatalogMetric.metrics(for: category).compactMap { metric in
-                health.snapshot.catalogHistory[metric.id]?.last.map { (metric, $0) }
+                (health.snapshot.catalogHistory[metric.id] ?? [])
+                    .filter { $0.date >= interval.start && $0.date < interval.end }
+                    .last
+                    .map { (metric, $0) }
             }.sorted { $0.1.date > $1.1.date }.first
             guard let latest else { return "–" }
             return "\(format(latest.1.value)) \(latest.0.unitLabel)"
@@ -275,35 +316,69 @@ struct DataOverviewView: View {
     }
 }
 
+struct HealthDataPeriodNavigator: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var selection: String
+    @Binding var date: Date
+
+    private var range: HealthDataRange { HealthDataRange(rawValue: selection) ?? .week }
+    private var isAtCurrentPeriod: Bool {
+        range.interval(containing: date) == range.interval(containing: .now)
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { date = range.shifted(date, direction: -1) }
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.sensePress)
+            .accessibilityLabel(SenseLanguage.text("Vorheriger Zeitraum"))
+
+            Spacer(minLength: 0)
+            Text(range.title(for: date))
+                .font(.subheadline.weight(.medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .contentTransition(reduceMotion ? .identity : .opacity)
+            Spacer(minLength: 0)
+
+            Button {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { date = range.shifted(date, direction: 1) }
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.sensePress)
+            .disabled(isAtCurrentPeriod)
+            .accessibilityLabel(SenseLanguage.text("Nächster Zeitraum"))
+        }
+        .foregroundStyle(.primary)
+        .sensoryFeedback(.selection, trigger: date)
+    }
+}
+
 struct HealthDataRangePicker: View {
     @Binding var selection: String
 
     var body: some View {
-        HStack(spacing: 4) {
+        Picker(SenseLanguage.text("Zeitraum"), selection: $selection) {
             ForEach(HealthDataRange.allCases) { range in
-                Button {
-                    withAnimation(.snappy(duration: 0.2)) { selection = range.rawValue }
-                } label: {
-                    Text(range.label)
-                        .font(.subheadline.weight(selection == range.rawValue ? .semibold : .medium))
-                        .foregroundStyle(selection == range.rawValue ? .primary : .secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background {
-                            if selection == range.rawValue {
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(SensePalette.surface)
-                                    .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(SensePalette.edge, lineWidth: 1) }
-                            }
-                        }
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selection == range.rawValue ? .isSelected : [])
+                Text(range.label).tag(range.rawValue)
             }
         }
+        .pickerStyle(.segmented)
+        .tint(SensePalette.accent)
         .padding(4)
-        .background(SensePalette.surface.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(SensePalette.edge, lineWidth: 1) }
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(SensePalette.edge.opacity(0.55), lineWidth: 0.7))
+        .sensoryFeedback(.selection, trigger: selection)
     }
 }
 
@@ -328,7 +403,7 @@ private struct FavoriteDataRow: View {
                         .monospacedDigit()
                     Text(unit).font(.footnote).foregroundStyle(.secondary)
                 }
-                Text(SenseLanguage.text(detail)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer(minLength: 4)
             if !chart.isEmpty {
@@ -340,8 +415,6 @@ private struct FavoriteDataRow: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.tertiary)
         }
-        .padding(.horizontal, 15)
-        .padding(.vertical, 14)
         .contentShape(Rectangle())
     }
 }

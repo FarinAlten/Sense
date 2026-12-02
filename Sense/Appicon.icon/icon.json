@@ -6,32 +6,13 @@
     {
       "layers" : [
         {
-          "fill" : {
-            "solid" : "extended-gray:1.00000,1.00000"
-          },
-          "glass" : false,
-          "image-name" : "Image 5.svg",
-          "name" : "Image 5",
+          "image-name" : "SenseGrowth.png",
+          "name" : "SenseGrowth",
           "position" : {
-            "scale" : 4.25,
+            "scale" : 0.76,
             "translation-in-points" : [
-              255.06688700000007,
-              -102
-            ]
-          }
-        },
-        {
-          "fill" : {
-            "solid" : "extended-gray:1.00000,1.00000"
-          },
-          "glass" : false,
-          "image-name" : "Image 4.svg",
-          "name" : "Image 4",
-          "position" : {
-            "scale" : 5.59,
-            "translation-in-points" : [
-              -135.05985799999996,
-              5.684341886080802e-14
+              0,
+              0
             ]
           }
         }

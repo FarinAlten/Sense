@@ -8,6 +8,11 @@ struct HealthSamplePoint: Identifiable, Sendable {
     let value: Double
 }
 
+struct HealthPersonalDetails: Sendable {
+    var dateOfBirth: Date?
+    var biologicalSex: String?
+}
+
 struct HealthSnapshot: Sendable {
     var sleepHours: Double?
     var sleepPhases: [HealthSleepPhase] = []
@@ -21,6 +26,7 @@ struct HealthSnapshot: Sendable {
     var activeEnergyKilocalories: Double?
     var exerciseMinutes: Double?
     var standHours: Double?
+    var activitySummary: HealthActivitySummary?
     var flights: Double?
     var mindfulMinutes: Double?
     var bodyMassKilograms: Double?
@@ -29,7 +35,17 @@ struct HealthSnapshot: Sendable {
     var history: [HealthMetric: [HealthSamplePoint]] = [:]
     var catalogHistory: [String: [HealthSamplePoint]] = [:]
     var workouts: [HealthWorkout] = []
+    var foods: [HealthFoodEntry] = []
     var lastUpdated: Date?
+}
+
+struct HealthActivitySummary: Sendable {
+    let moveKilocalories: Double
+    let moveGoalKilocalories: Double
+    let exerciseMinutes: Double
+    let exerciseGoalMinutes: Double
+    let standHours: Double
+    let standGoalHours: Double
 }
 
 struct HealthWorkout: Identifiable, Sendable {
@@ -39,6 +55,16 @@ struct HealthWorkout: Identifiable, Sendable {
     let durationMinutes: Double
     let distanceMeters: Double?
     let energyKilocalories: Double?
+}
+
+struct HealthFoodEntry: Identifiable, Sendable {
+    let id: UUID
+    let name: String
+    let date: Date
+    let energyKilocalories: Double?
+    let carbohydratesGrams: Double?
+    let proteinGrams: Double?
+    let fatGrams: Double?
 }
 
 enum HealthSleepStage: String, Sendable {
@@ -166,19 +192,240 @@ final class HealthAccessManager {
     private let store = HKHealthStore()
     @ObservationIgnored private var inFlightRefresh: Task<Void, Never>?
     @ObservationIgnored private var inFlightHistoryRefresh: Task<Void, Never>?
+    @ObservationIgnored private var historyRefreshToken: UUID?
     @ObservationIgnored private var inFlightCatalogRefresh: Task<Void, Never>?
+    @ObservationIgnored private var authorizationTask: Task<Void, Error>?
+    @ObservationIgnored private var waterWriteAuthorizationTask: Task<Void, Error>?
     private(set) var snapshot = HealthSnapshot()
+    private(set) var personalDetails = HealthPersonalDetails(dateOfBirth: nil, biologicalSex: nil)
     private(set) var state: HealthAccessState = HKHealthStore.isHealthDataAvailable() ? .ready : .unavailable
     private(set) var isLoading = false
     private(set) var isLoadingCatalog = false
     @ObservationIgnored private var catalogLoadedAt: Date?
+    @ObservationIgnored private var nutritionCatalogLoadedAt: Date?
+    @ObservationIgnored private var foodEntriesLoadedAt: Date?
+    @ObservationIgnored private var historyLoadedAt: [HealthMetric: Date] = [:]
 
     private init() { }
 
     func requestReadAccess() async throws {
         guard HKHealthStore.isHealthDataAvailable() else { throw HealthAccessError.unavailable }
-        try await store.requestAuthorization(toShare: [], read: Self.readTypes)
-        await refresh(force: true)
+
+        if let authorizationTask {
+            try await authorizationTask.value
+        } else {
+            let task = Task { @MainActor [store] in
+                try await store.requestAuthorization(toShare: [], read: Self.readTypes)
+            }
+            authorizationTask = task
+            do {
+                try await task.value
+                authorizationTask = nil
+            } catch {
+                authorizationTask = nil
+                throw error
+            }
+        }
+
+        // Reading permissions are requested separately from writing. This avoids
+        // requesting a write type in the general Health connection flow.
+        refreshPersonalDetails()
+        Task { @MainActor [weak self] in
+            await self?.refresh(force: true)
+        }
+    }
+
+    func refreshPersonalDetails() {
+        guard HKHealthStore.isHealthDataAvailable() else { return }
+
+        let birthDate: Date? = {
+            guard let components = try? store.dateOfBirthComponents() else { return nil }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = .current
+            return calendar.date(from: components)
+        }()
+
+        let sex: String? = { () -> String? in
+            guard let biologicalSex = try? store.biologicalSex().biologicalSex else { return nil }
+            switch biologicalSex {
+            case .female: return "female"
+            case .male: return "male"
+            case .other: return "diverse"
+            case .notSet: return nil
+            @unknown default: return nil
+            }
+        }()
+
+        personalDetails = HealthPersonalDetails(dateOfBirth: birthDate, biologicalSex: sex)
+    }
+
+    func saveWaterEntry(_ entry: NutritionEntry) async throws {
+        guard entry.kind == .drink,
+              entry.title == DrinkKind.water.rawValue,
+              let amount = entry.amountMilliliters,
+              amount > 0 else { return }
+        guard HKHealthStore.isHealthDataAvailable() else { return }
+        guard let waterType = HKObjectType.quantityType(forIdentifier: .dietaryWater) else {
+            throw HealthAccessError.unavailable
+        }
+
+        try await requestWaterWriteAccess()
+        try await saveWaterSample(entry, type: waterType)
+        await syncWaterEntries(from: NutritionStore.load(), type: waterType)
+    }
+
+    /// Reads Sense's own water samples from HealthKit, which Apple can sync across devices.
+    func senseWaterEntries(on date: Date) async throws -> [NutritionEntry] {
+        guard HKHealthStore.isHealthDataAvailable(),
+              let waterType = HKObjectType.quantityType(forIdentifier: .dietaryWater) else {
+            throw HealthAccessError.unavailable
+        }
+
+        let calendar = Calendar.current
+        let start = calendar.startOfDay(for: date)
+        let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: end)
+        let samples: [HKQuantitySample] = try await withCheckedThrowingContinuation { continuation in
+            let query = HKSampleQuery(
+                sampleType: waterType,
+                predicate: predicate,
+                limit: HKObjectQueryNoLimit,
+                sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)]
+            ) { _, results, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: results as? [HKQuantitySample] ?? [])
+                }
+            }
+            store.execute(query)
+        }
+
+        return samples.compactMap { sample in
+            guard let syncIdentifier = sample.metadata?[HKMetadataKeySyncIdentifier] as? String,
+                  syncIdentifier.hasPrefix("sense.water."),
+                  let id = UUID(uuidString: String(syncIdentifier.dropFirst("sense.water.".count))) else {
+                return nil
+            }
+            return NutritionEntry(
+                id: id,
+                kind: .drink,
+                title: DrinkKind.water.rawValue,
+                detail: "",
+                amountMilliliters: Int(sample.quantity.doubleValue(for: .literUnit(with: .milli)).rounded()),
+                date: sample.startDate
+            )
+        }
+    }
+
+    func deleteSenseWaterEntry(_ entry: NutritionEntry) async throws {
+        guard entry.kind == .drink, entry.title == DrinkKind.water.rawValue,
+              let waterType = HKObjectType.quantityType(forIdentifier: .dietaryWater) else { return }
+        let syncIdentifier = "sense.water.\(entry.id.uuidString)"
+        let predicate = HKQuery.predicateForObjects(
+            withMetadataKey: HKMetadataKeySyncIdentifier,
+            allowedValues: [syncIdentifier]
+        )
+        let samples: [HKSample] = try await withCheckedThrowingContinuation { continuation in
+            let query = HKSampleQuery(sampleType: waterType, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, results, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: results ?? [])
+                }
+            }
+            store.execute(query)
+        }
+        guard !samples.isEmpty else { return }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            store.delete(samples) { success, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else if success {
+                    continuation.resume()
+                } else {
+                    continuation.resume(throwing: HealthAccessError.saveFailed)
+                }
+            }
+        }
+    }
+
+    private func requestWaterWriteAccess() async throws {
+        guard let waterType = HKObjectType.quantityType(forIdentifier: .dietaryWater) else {
+            throw HealthAccessError.unavailable
+        }
+        if let waterWriteAuthorizationTask {
+            try await waterWriteAuthorizationTask.value
+            return
+        }
+        let task = Task { @MainActor [store] in
+            try await store.requestAuthorization(toShare: [waterType], read: [])
+        }
+        waterWriteAuthorizationTask = task
+        do {
+            try await task.value
+            waterWriteAuthorizationTask = nil
+        } catch {
+            waterWriteAuthorizationTask = nil
+            throw error
+        }
+    }
+
+    private func saveWaterSample(_ entry: NutritionEntry, type: HKQuantityType) async throws {
+        guard let amount = entry.amountMilliliters, amount > 0 else { return }
+        let syncIdentifier = "sense.water.\(entry.id.uuidString)"
+        if await hasWaterEntry(syncIdentifier: syncIdentifier, type: type) { return }
+
+        let sample = HKQuantitySample(
+            type: type,
+            quantity: HKQuantity(unit: .literUnit(with: .milli), doubleValue: Double(amount)),
+            start: entry.date,
+            end: entry.date,
+            metadata: [
+                HKMetadataKeySyncIdentifier: syncIdentifier,
+                HKMetadataKeySyncVersion: 1
+            ]
+        )
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            store.save(sample) { success, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else if success {
+                    continuation.resume()
+                } else {
+                    continuation.resume(throwing: HealthAccessError.saveFailed)
+                }
+            }
+        }
+    }
+
+    private func syncWaterEntries(from entries: [NutritionEntry], type: HKQuantityType) async {
+        for entry in entries where entry.kind == .drink && entry.title == DrinkKind.water.rawValue {
+            do {
+                try await saveWaterSample(entry, type: type)
+            } catch {
+                // Keep the diary usable; a later Health authorization attempt can retry.
+                continue
+            }
+        }
+    }
+
+    private func hasWaterEntry(syncIdentifier: String, type: HKQuantityType) async -> Bool {
+        let predicate = HKQuery.predicateForObjects(
+            withMetadataKey: HKMetadataKeySyncIdentifier,
+            allowedValues: [syncIdentifier]
+        )
+        return await withCheckedContinuation { continuation in
+            let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: 1, sortDescriptors: nil) { _, samples, _ in
+                continuation.resume(returning: !(samples ?? []).isEmpty)
+            }
+            store.execute(query)
+        }
+    }
+
+    func sleepPhases(for date: Date) async -> [HealthSleepPhase] {
+        if Calendar.current.isDateInToday(date) { return snapshot.sleepPhases }
+        return await querySleep(on: date).phases
     }
 
     func refresh(force: Bool = false) async {
@@ -220,8 +467,9 @@ final class HealthAccessManager {
         async let bodyFat = latestQuantity(.bodyFatPercentage, unit: .percent())
         async let height = latestQuantity(.height, unit: .meter())
         async let workouts = queryWorkouts()
+        async let activitySummary = queryActivitySummary()
         let result = await (sleep, hrv, resting, heartRate, walkingHeart, oxygen, steps, distance,
-                            energy, exercise, stand, flights, mindfulness, bodyMass, bodyFat, height, workouts)
+                            energy, exercise, stand, flights, mindfulness, bodyMass, bodyFat, height, workouts, activitySummary)
         snapshot.sleepHours = result.0.hours
         snapshot.sleepPhases = result.0.phases
         snapshot.hrvMilliseconds = result.1
@@ -240,23 +488,80 @@ final class HealthAccessManager {
         snapshot.bodyFatPercentage = result.14.map { $0 * 100 }
         snapshot.heightMeters = result.15
         snapshot.workouts = result.16
+        snapshot.activitySummary = result.17
         snapshot.lastUpdated = .now
         state = .ready
 
-        // Charts are useful after the main dashboard is visible. Fetch them in the
-        // background so a full history query doesn't delay the first screen.
-        guard inFlightHistoryRefresh == nil else { return }
-        let task = Task(priority: .utility) { @MainActor [weak self] in
-            guard let self else { return }
-            await self.loadMetricHistories()
-            self.inFlightHistoryRefresh = nil
-        }
-        inFlightHistoryRefresh = task
     }
 
-    private func loadMetricHistories() async {
+    private func queryActivitySummary(for date: Date = .now) async -> HealthActivitySummary? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        var components = calendar.dateComponents([.era, .year, .month, .day], from: date)
+        components.calendar = calendar
+        components.timeZone = calendar.timeZone
+        let predicate = HKQuery.predicateForActivitySummary(with: components)
+
+        return await withCheckedContinuation { continuation in
+            let query = HKActivitySummaryQuery(predicate: predicate) { _, summaries, _ in
+                guard let summary = summaries?.first else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+
+                let exerciseGoal = summary.exerciseTimeGoal?.doubleValue(for: .minute())
+                    ?? summary.appleExerciseTimeGoal.doubleValue(for: .minute())
+                let standGoal = summary.standHoursGoal?.doubleValue(for: .count())
+                    ?? summary.appleStandHoursGoal.doubleValue(for: .count())
+                continuation.resume(returning: HealthActivitySummary(
+                    moveKilocalories: summary.activeEnergyBurned.doubleValue(for: .kilocalorie()),
+                    moveGoalKilocalories: summary.activeEnergyBurnedGoal.doubleValue(for: .kilocalorie()),
+                    exerciseMinutes: summary.appleExerciseTime.doubleValue(for: .minute()),
+                    exerciseGoalMinutes: exerciseGoal,
+                    standHours: summary.appleStandHours.doubleValue(for: .count()),
+                    standGoalHours: standGoal
+                ))
+            }
+            store.execute(query)
+        }
+    }
+
+    func refreshMetricHistories(for requestedMetrics: Set<HealthMetric> = Set(HealthMetric.allCases)) async {
+        while true {
+            if let inFlightHistoryRefresh {
+                await inFlightHistoryRefresh.value
+                continue
+            }
+
+            let now = Date.now
+            let staleMetrics = Set(requestedMetrics.filter { metric in
+                guard let loadedAt = historyLoadedAt[metric] else { return true }
+                return now.timeIntervalSince(loadedAt) >= 900
+            })
+            guard !staleMetrics.isEmpty else { return }
+
+            let token = UUID()
+            historyRefreshToken = token
+            let task = Task(priority: .utility) { @MainActor [weak self] in
+                guard let self else { return }
+                let histories = await self.loadMetricHistories(for: staleMetrics)
+                self.snapshot.history.merge(histories) { _, refreshed in refreshed }
+                let loadedAt = Date.now
+                for metric in staleMetrics { self.historyLoadedAt[metric] = loadedAt }
+                if self.historyRefreshToken == token {
+                    self.inFlightHistoryRefresh = nil
+                    self.historyRefreshToken = nil
+                }
+            }
+            inFlightHistoryRefresh = task
+            await task.value
+            return
+        }
+    }
+
+    private func loadMetricHistories(for requestedMetrics: Set<HealthMetric>) async -> [HealthMetric: [HealthSamplePoint]] {
         var histories: [HealthMetric: [HealthSamplePoint]] = [:]
-        let metrics = HealthMetric.allCases
+        let metrics = HealthMetric.allCases.filter(requestedMetrics.contains)
         let batchSize = 4
 
         for startIndex in stride(from: 0, to: metrics.count, by: batchSize) {
@@ -275,7 +580,7 @@ final class HealthAccessManager {
             await Task.yield()
         }
 
-        snapshot.history = histories
+        return histories
     }
 
     func refreshCatalog(force: Bool = false) async {
@@ -292,6 +597,77 @@ final class HealthAccessManager {
         inFlightCatalogRefresh = task
         await task.value
         inFlightCatalogRefresh = nil
+    }
+
+    func refreshNutritionCatalog(force: Bool = false) async {
+        if !force, let catalogLoadedAt, Date.now.timeIntervalSince(catalogLoadedAt) < 300 { return }
+        if !force, let nutritionCatalogLoadedAt, Date.now.timeIntervalSince(nutritionCatalogLoadedAt) < 300 { return }
+        guard HKHealthStore.isHealthDataAvailable() else { return }
+
+        let visibleNutritionIDs: Set<String> = [
+            "HKQuantityTypeIdentifierDietaryEnergyConsumed",
+            "HKQuantityTypeIdentifierDietaryCarbohydrates",
+            "HKQuantityTypeIdentifierDietaryProtein",
+            "HKQuantityTypeIdentifierDietaryFatTotal",
+            "HKQuantityTypeIdentifierDietaryFiber",
+            "HKQuantityTypeIdentifierDietarySugar",
+            "HKQuantityTypeIdentifierDietaryWater"
+        ]
+        var nutritionHistory: [String: [HealthSamplePoint]] = [:]
+        for metric in HealthCatalogMetric.metrics(for: .nutrition) where visibleNutritionIDs.contains(metric.id) {
+            guard let type = metric.type else { continue }
+            nutritionHistory[metric.id] = await history(for: metric, type: type, days: 180)
+        }
+        snapshot.catalogHistory.merge(nutritionHistory) { _, latest in latest }
+        nutritionCatalogLoadedAt = .now
+    }
+
+    func refreshFoodEntries(force: Bool = false) async {
+        if !force, let foodEntriesLoadedAt, Date.now.timeIntervalSince(foodEntriesLoadedAt) < 300 { return }
+        guard HKHealthStore.isHealthDataAvailable(),
+              let type = HKObjectType.correlationType(forIdentifier: .food) else { return }
+
+        let from = Calendar.current.date(byAdding: .day, value: -180, to: .now) ?? .distantPast
+        let predicate = HKQuery.predicateForSamples(withStart: from, end: .now)
+        let foodEntries: [HealthFoodEntry] = await withCheckedContinuation { continuation in
+            let query = HKSampleQuery(
+                sampleType: type,
+                predicate: predicate,
+                limit: HKObjectQueryNoLimit,
+                sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)]
+            ) { _, samples, _ in
+                let entries = (samples as? [HKCorrelation] ?? []).compactMap { correlation -> HealthFoodEntry? in
+                    guard let name = correlation.metadata?[HKMetadataKeyFoodType] as? String,
+                          !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                    var nutrients: [String: Double] = [:]
+                    for sample in correlation.objects.compactMap({ $0 as? HKQuantitySample }) {
+                        switch sample.quantityType.identifier {
+                        case "HKQuantityTypeIdentifierDietaryEnergyConsumed":
+                            nutrients[sample.quantityType.identifier] = sample.quantity.doubleValue(for: .kilocalorie())
+                        case "HKQuantityTypeIdentifierDietaryCarbohydrates",
+                             "HKQuantityTypeIdentifierDietaryProtein",
+                             "HKQuantityTypeIdentifierDietaryFatTotal":
+                            nutrients[sample.quantityType.identifier] = sample.quantity.doubleValue(for: .gram())
+                        default:
+                            continue
+                        }
+                    }
+                    return HealthFoodEntry(
+                        id: correlation.uuid,
+                        name: name,
+                        date: correlation.startDate,
+                        energyKilocalories: nutrients["HKQuantityTypeIdentifierDietaryEnergyConsumed"],
+                        carbohydratesGrams: nutrients["HKQuantityTypeIdentifierDietaryCarbohydrates"],
+                        proteinGrams: nutrients["HKQuantityTypeIdentifierDietaryProtein"],
+                        fatGrams: nutrients["HKQuantityTypeIdentifierDietaryFatTotal"]
+                    )
+                }
+                continuation.resume(returning: entries)
+            }
+            store.execute(query)
+        }
+        snapshot.foods = foodEntries
+        foodEntriesLoadedAt = .now
     }
 
     private func loadCatalog() async {
@@ -321,7 +697,7 @@ final class HealthAccessManager {
     }
 
     private static var readTypes: Set<HKObjectType> {
-        var types = Set([
+        var types: Set<HKObjectType> = Set([
             HKObjectType.categoryType(forIdentifier: .sleepAnalysis),
             HKObjectType.categoryType(forIdentifier: .mindfulSession),
             HKObjectType.quantityType(forIdentifier: .heartRateVariabilitySDNN),
@@ -337,10 +713,21 @@ final class HealthAccessManager {
             HKObjectType.quantityType(forIdentifier: .flightsClimbed),
             HKObjectType.quantityType(forIdentifier: .bodyMass),
             HKObjectType.quantityType(forIdentifier: .bodyFatPercentage),
-            HKObjectType.quantityType(forIdentifier: .height)
+            HKObjectType.quantityType(forIdentifier: .height),
+            HKObjectType.quantityType(forIdentifier: .dietaryWater)
         ].compactMap { $0 })
         types.formUnion(HealthCatalogMetric.all.compactMap(\.type))
+        // HealthKit doesn't allow requesting read authorization for food
+        // correlations. Including this type raises an Objective-C exception
+        // during requestAuthorization instead of returning a Swift error.
         types.insert(HKObjectType.workoutType())
+        types.insert(HKObjectType.activitySummaryType())
+        if let dateOfBirth = HKObjectType.characteristicType(forIdentifier: .dateOfBirth) {
+            types.insert(dateOfBirth)
+        }
+        if let biologicalSex = HKObjectType.characteristicType(forIdentifier: .biologicalSex) {
+            types.insert(biologicalSex)
+        }
         return types
     }
 
@@ -457,14 +844,21 @@ final class HealthAccessManager {
     }
 
     private func querySleep() async -> HealthSleepResult {
+        await querySleep(on: .now)
+    }
+
+    private func querySleep(on date: Date) async -> HealthSleepResult {
         guard let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else {
             return HealthSleepResult(hours: nil, phases: [])
         }
-        let start = Calendar.current.date(byAdding: .hour, value: -48, to: .now) ?? .distantPast
-        let predicate = HKQuery.predicateForSamples(withStart: start, end: .now)
+        let calendar = Calendar.current
+        let dayStart = calendar.startOfDay(for: date)
+        let start = calendar.date(byAdding: .day, value: -1, to: dayStart) ?? dayStart
+        let end = calendar.date(byAdding: .day, value: 1, to: dayStart) ?? date
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: end)
         return await withCheckedContinuation { continuation in
             let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, samples, _ in
-                let allSamples = samples as? [HKCategorySample] ?? []
+                let allSamples = (samples as? [HKCategorySample] ?? []).filter { $0.endDate < end }
                 guard let session = latestSleepSession(allSamples) else {
                     continuation.resume(returning: HealthSleepResult(hours: nil, phases: []))
                     return
@@ -632,9 +1026,11 @@ final class HealthAccessManager {
 
 enum HealthAccessError: LocalizedError {
     case unavailable
+    case saveFailed
     var errorDescription: String? {
         switch self {
         case .unavailable: SenseLanguage.text("Apple Health ist auf diesem Gerät nicht verfügbar.")
+        case .saveFailed: SenseLanguage.text("Der Eintrag konnte nicht in Apple Health gespeichert werden.")
         }
     }
 }

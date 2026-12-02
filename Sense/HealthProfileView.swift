@@ -36,6 +36,7 @@ private enum HealthProfileStore {
 
 struct HealthProfileView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var profile = HealthProfileStore.load()
     @State private var isShowingSettings = false
     @State private var healthAgeText = ""
@@ -62,7 +63,10 @@ struct HealthProfileView: View {
                     Text("GESUNDHEITSALTER").font(.caption.weight(.semibold)).tracking(1.2).foregroundStyle(.secondary)
                     Text("Manuell erfasster Wert").font(.footnote).foregroundStyle(.secondary)
                     HStack(alignment: .firstTextBaseline) {
-                        TextField("—", text: $healthAgeText).keyboardType(.decimalPad)
+                        TextField("—", text: $healthAgeText)
+                            #if os(iOS)
+                            .keyboardType(.decimalPad)
+                            #endif
                             .font(.system(size: 44, weight: .regular, design: .default)).monospacedDigit().frame(width: 150)
                         Text("Jahre").foregroundStyle(.secondary)
                     }
@@ -104,9 +108,13 @@ struct HealthProfileView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 13)
                                 .contextMenu {
                                     Button("Eintrag löschen", systemImage: "trash", role: .destructive) {
-                                        profile.conditions.removeAll { $0.id == condition.id }; HealthProfileStore.save(profile)
+                                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
+                                            profile.conditions.removeAll { $0.id == condition.id }
+                                        }
+                                        HealthProfileStore.save(profile)
                                     }
                                 }
+                                .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
                                 if index < profile.conditions.count - 1 { Rectangle().fill(SensePalette.edge).frame(height: 1) }
                             }
                         }
@@ -115,9 +123,14 @@ struct HealthProfileView: View {
                 }
             }
             .padding(20).frame(maxWidth: 680).frame(maxWidth: .infinity)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: profile.conditions.count)
         }
-        .background(SensePalette.background.ignoresSafeArea())
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
+        .background { TodayNatureBackdrop() }
+        #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
+        #endif
         .onAppear {
             if healthAgeText.isEmpty, let healthAge = profile.healthAge {
                 healthAgeText = healthAge.formatted(.number.locale(SenseLanguage.locale))
@@ -143,7 +156,7 @@ struct HealthProfileView: View {
 
     private func saveHealthAge() {
         guard let parsedHealthAge else { return }
-        profile.healthAge = parsedHealthAge
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) { profile.healthAge = parsedHealthAge }
         profile.healthAgeSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
         HealthProfileStore.save(profile)
     }
@@ -151,7 +164,9 @@ struct HealthProfileView: View {
     private func addCondition() {
         let name = newCondition.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
-        profile.conditions.insert(HealthCondition(name: name, note: newNote.trimmingCharacters(in: .whitespacesAndNewlines), date: conditionDate), at: 0)
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
+            profile.conditions.insert(HealthCondition(name: name, note: newNote.trimmingCharacters(in: .whitespacesAndNewlines), date: conditionDate), at: 0)
+        }
         newCondition = ""
         newNote = ""
         conditionDate = .now
